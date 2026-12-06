@@ -74,6 +74,15 @@ fun PoleReportApp(
         }
     }
 
+    // Persistent Google Workspace sign-in: silently restore OAuth token when device is online
+    LaunchedEffect(activity, uiState.isLoading, uiState.isDeviceOnline, uiState.googleEmail) {
+        if (activity != null && !uiState.isLoading && uiState.isDeviceOnline && !uiState.isGoogleConnected && uiState.googleEmail.isNotBlank()) {
+            GoogleAuthHelper.trySilentWorkspaceAuthorization(activity) { token ->
+                viewModel.onSilentGoogleTokenAcquired(token)
+            }
+        }
+    }
+
     if (uiState.isLoading) {
         Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
             CircularProgressIndicator()
@@ -217,7 +226,10 @@ fun PoleReportApp(
                                     if (uiState.isGoogleConnected) viewModel.syncPushToSheets()
                                     else triggerGoogleAuth()
                                 },
-                                onOpenSyncSheet = { showSyncDialog = true }
+                                onOpenSyncSheet = { showSyncDialog = true },
+                                onToggleOfflineFiling = viewModel::setOfflineFilingMode,
+                                onUpdateDataLimitMb = viewModel::updateDailyDataLimitMb,
+                                onResetDailyDataUsage = viewModel::resetDailyDataUsage
                             )
 
                             NavTab.PWG_SETUP -> PwgProjectsScreen(
@@ -237,7 +249,12 @@ fun PoleReportApp(
                                 onSelectPole = viewModel::selectPole,
                                 onTagMeralcoStart = viewModel::tagMeralcoStartDate,
                                 onSubmitFieldUpdate = viewModel::submitFieldUpdateWithPhoto,
-                                onReportIssueFromField = viewModel::reportPoleIssue
+                                onReportIssueFromField = viewModel::reportPoleIssue,
+                                onToggleOfflineFiling = viewModel::setOfflineFilingMode,
+                                onManualPushSync = {
+                                    if (uiState.isGoogleConnected) viewModel.syncPushToSheets()
+                                    else triggerGoogleAuth()
+                                }
                             )
 
                             NavTab.ISSUES -> IssuesScreen(
@@ -313,7 +330,7 @@ fun PoleReportApp(
             context = context,
             onAuthorizeGoogle = triggerGoogleAuth,
             onPullSheets = viewModel::syncPullFromSheets,
-            onPushSheets = viewModel::syncPushToSheets,
+            onPushSheets = { viewModel.syncPushToSheets() },
             onDisconnect = viewModel::disconnectGoogle,
             onManualTokenSubmit = viewModel::onGoogleTokenAcquired,
             onDismiss = { showSyncDialog = false }

@@ -1,6 +1,7 @@
 package com.example.data.local
 
 import android.content.Context
+import androidx.datastore.preferences.core.booleanPreferencesKey
 import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
@@ -16,7 +17,8 @@ private val Context.pcrsDataStore by preferencesDataStore(name = "pcrs_session_p
 data class SavedSession(
     val activeUserId: String = "",
     val googleEmail: String = "",
-    val googleDisplayName: String = ""
+    val googleDisplayName: String = "",
+    val offlineFilingMode: Boolean = false
 )
 
 class LocalWorkspaceStore(private val context: Context) {
@@ -28,6 +30,7 @@ class LocalWorkspaceStore(private val context: Context) {
         val ACTIVE_USER_ID = stringPreferencesKey("active_user_id")
         val GOOGLE_EMAIL = stringPreferencesKey("google_email")
         val GOOGLE_NAME = stringPreferencesKey("google_name")
+        val OFFLINE_FILING_MODE = booleanPreferencesKey("offline_filing_mode")
     }
 
     suspend fun loadWorkspace(): WorkspaceData = withContext(Dispatchers.IO) {
@@ -48,7 +51,8 @@ class LocalWorkspaceStore(private val context: Context) {
         return SavedSession(
             activeUserId = prefs[Keys.ACTIVE_USER_ID].orEmpty(),
             googleEmail = prefs[Keys.GOOGLE_EMAIL].orEmpty(),
-            googleDisplayName = prefs[Keys.GOOGLE_NAME].orEmpty()
+            googleDisplayName = prefs[Keys.GOOGLE_NAME].orEmpty(),
+            offlineFilingMode = prefs[Keys.OFFLINE_FILING_MODE] ?: false
         )
     }
 
@@ -62,6 +66,12 @@ class LocalWorkspaceStore(private val context: Context) {
         context.pcrsDataStore.edit { prefs ->
             prefs[Keys.GOOGLE_EMAIL] = email
             prefs[Keys.GOOGLE_NAME] = displayName
+        }
+    }
+
+    suspend fun saveOfflineFilingMode(enabled: Boolean) {
+        context.pcrsDataStore.edit { prefs ->
+            prefs[Keys.OFFLINE_FILING_MODE] = enabled
         }
     }
 

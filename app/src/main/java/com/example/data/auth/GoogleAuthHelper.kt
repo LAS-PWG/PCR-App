@@ -61,6 +61,26 @@ object GoogleAuthHelper {
             }
     }
 
+    fun trySilentWorkspaceAuthorization(
+        activity: Activity,
+        onAuthorized: (String) -> Unit
+    ) {
+        val request = AuthorizationRequest.builder()
+            .setRequestedScopes(REQUIRED_SCOPES)
+            .build()
+
+        Identity.getAuthorizationClient(activity)
+            .authorize(request)
+            .addOnSuccessListener { result ->
+                if (!result.hasResolution()) {
+                    val token = result.accessToken
+                    if (!token.isNullOrBlank()) {
+                        onAuthorized(token)
+                    }
+                }
+            }
+    }
+
     fun parseAuthorizationIntent(context: Context, data: Intent?): GoogleAuthOutcome {
         return try {
             val result = Identity.getAuthorizationClient(context)

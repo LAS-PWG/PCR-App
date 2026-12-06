@@ -153,13 +153,29 @@ interface GoogleUserInfoService {
     ): Response<GoogleUserInfo>
 }
 
-class GoogleWorkspaceNetworkClient {
+class GoogleWorkspaceNetworkClient(
+    private val onBytesTransferred: ((txBytes: Long, rxBytes: Long, isPhotoUpload: Boolean, isSyncCall: Boolean) -> Unit)? = null
+) {
     private val moshi = com.squareup.moshi.Moshi.Builder().build()
 
     val okHttpClient: OkHttpClient = OkHttpClient.Builder()
         .connectTimeout(25, TimeUnit.SECONDS)
         .readTimeout(40, TimeUnit.SECONDS)
         .writeTimeout(45, TimeUnit.SECONDS)
+        .addInterceptor { chain ->
+            val request = chain.request()
+            val url = request.url.toString()
+            val reqBytes = (request.body?.contentLength()?.takeIf { it > 0L } ?: 0L) +
+                request.headers.byteCount() + url.length.toLong()
+            val response = chain.proceed(request)
+            val contentLen = response.body?.contentLength() ?: -1L
+            val rxBytes = (if (contentLen > 0L) contentLen else response.peekBody(2L * 1024L * 1024L).bytes().size.toLong()) +
+                response.headers.byteCount()
+            val isUpload = url.contains("upload/drive/v3/files")
+            val isSheets = url.contains("sheets.googleapis.com")
+            onBytesTransferred?.invoke(reqBytes, rxBytes, isUpload, isSheets)
+            response
+        }
         .build()
 
     val sheetsService: GoogleSheetsService = Retrofit.Builder()

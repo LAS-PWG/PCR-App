@@ -24,6 +24,78 @@ const ROLE_DEFAULTS = {
 let sessionToken = null;
 let needsSetup = false;
 let workspace = null;
+let currentIssueFilter = 'ALL';
+
+function syncThemeUi() {
+  const isDark = document.documentElement.getAttribute('data-theme') === 'dark';
+  const toggle = document.getElementById('themeToggleInput');
+  const label = document.getElementById('themeModeLabel');
+  if (toggle) toggle.checked = isDark;
+  if (label) label.textContent = isDark ? 'Dark' : 'Light';
+}
+
+function toggleThemeMode(isDark) {
+  if (isDark) {
+    document.documentElement.setAttribute('data-theme', 'dark');
+  } else {
+    document.documentElement.removeAttribute('data-theme');
+  }
+  try {
+    localStorage.setItem('pcrs_theme', isDark ? 'dark' : 'light');
+  } catch (_) {}
+  syncThemeUi();
+}
+
+function updateLoginDateDisplay() {
+  const node = document.getElementById('loginDateText');
+  if (!node) return;
+  const now = new Date();
+  node.textContent = now.toLocaleDateString('en-US', {
+    month: 'short',
+    day: '2-digit',
+    year: 'numeric'
+  });
+}
+
+function setRibbonCollapsed(collapsed) {
+  const ribbon = document.getElementById('mainRibbon');
+  const btn = document.getElementById('ribbonCollapseBtn');
+  const label = document.getElementById('ribbonCollapseText');
+  if (!ribbon) return;
+  ribbon.classList.toggle('collapsed', collapsed);
+  if (btn) btn.setAttribute('aria-expanded', String(!collapsed));
+  if (label) label.textContent = collapsed ? 'Expand' : 'Collapse';
+  try {
+    localStorage.setItem('pcrs_ribbon_collapsed', collapsed ? '1' : '0');
+  } catch (_) {}
+}
+
+function toggleRibbonCollapse() {
+  const ribbon = document.getElementById('mainRibbon');
+  if (!ribbon) return;
+  setRibbonCollapsed(!ribbon.classList.contains('collapsed'));
+}
+
+function onRibbonTabClick(tab) {
+  switchTab(tab);
+}
+
+function focusEl(id) {
+  const node = document.getElementById(id);
+  if (node) {
+    node.scrollIntoView({ behavior: 'smooth', block: 'center' });
+    node.focus();
+  }
+}
+
+function setIssueFilter(mode) {
+  currentIssueFilter = mode;
+  const lbl = document.getElementById('issueFilterLabel');
+  if (lbl) {
+    lbl.textContent = mode === 'ALL' ? 'Showing: All' : mode === 'OPEN' ? 'Showing: Open & In Review' : 'Showing: Resolved';
+  }
+  renderIssuesTable();
+}
 
 async function callApi(action, payload) {
   const res = await fetch(APPS_SCRIPT_API_URL, {
@@ -69,25 +141,37 @@ async function loadApkManifest() {
     const res = await fetch('version.json?t=' + Date.now());
     if (!res.ok) return;
     const v = await res.json();
+    const versionBadge = document.getElementById('loginVersionBadge');
+    if (versionBadge && v.versionName) {
+      versionBadge.textContent = 'v' + v.versionName + (v.versionCode ? ' (Build ' + v.versionCode + ')' : '');
+    }
     const text = `Latest Android Build: v${v.versionName} (Build ${v.versionCode}) • Updated ${v.updatedAt || 'recently'} — ${v.releaseNotes || ''}`;
-    document.getElementById('apkCardMeta').textContent = text;
-    document.getElementById('downloadsMeta').textContent = text;
+    const downloadsMeta = document.getElementById('downloadsMeta');
+    if (downloadsMeta) downloadsMeta.textContent = text;
 
     if (v.apkDownloadUrl && v.apkDownloadUrl.startsWith('https://github.com/')) {
-      ['apkDownloadTopBtn', 'apkCardDownloadBtn', 'downloadsApkBtn'].forEach(id => {
+      ['apkDownloadTopBtn', 'downloadsApkBtn'].forEach(id => {
         const btn = document.getElementById(id);
-        btn.href = v.apkDownloadUrl;
-        btn.classList.remove('hidden');
+        if (btn) {
+          btn.href = v.apkDownloadUrl;
+          btn.classList.remove('hidden');
+        }
       });
-    } else {
-      document.getElementById('apkCardMeta').textContent = text + ' (Run the Android Release GitHub Action to publish the downloadable APK.)';
     }
   } catch (_) {
-    document.getElementById('apkCardMeta').textContent = 'Push a release tag on GitHub to publish your free downloadable APK.';
+    const downloadsMeta = document.getElementById('downloadsMeta');
+    if (downloadsMeta) downloadsMeta.textContent = 'Run the Android Release GitHub Action to publish the downloadable APK.';
   }
 }
 
 async function init() {
+  syncThemeUi();
+  updateLoginDateDisplay();
+  try {
+    if (localStorage.getItem('pcrs_ribbon_collapsed') === '1') {
+      setRibbonCollapsed(true);
+    }
+  } catch (_) {}
   buildModuleCheckboxes();
   loadApkManifest();
   try {
@@ -142,7 +226,7 @@ async function handleAuthSubmit() {
 
     sessionToken = res.token;
     document.getElementById('authSection').classList.add('hidden');
-    document.getElementById('mainNav').classList.remove('hidden');
+    document.getElementById('mainRibbon').classList.remove('hidden');
     document.getElementById('headerUserLabel').textContent = `${res.user.fullName} (${res.user.role})`;
     document.getElementById('headerUserLabel').classList.remove('hidden');
     document.getElementById('syncBtn').classList.remove('hidden');
@@ -159,7 +243,7 @@ function logout() {
   sessionToken = null;
   workspace = null;
   document.getElementById('authSection').classList.remove('hidden');
-  document.getElementById('mainNav').classList.add('hidden');
+  document.getElementById('mainRibbon').classList.add('hidden');
   ['headerUserLabel', 'syncBtn', 'logoutBtn'].forEach(id => document.getElementById(id).classList.add('hidden'));
   ['overview', 'pwg', 'issues', 'report', 'accounts', 'downloads'].forEach(t => {
     document.getElementById('tab-' + t).classList.add('hidden');
@@ -171,8 +255,11 @@ function switchTab(tab) {
   ['overview', 'pwg', 'issues', 'report', 'accounts', 'downloads'].forEach(t => {
     document.getElementById('tab-' + t).classList.toggle('hidden', t !== tab);
   });
-  document.querySelectorAll('.tab-btn').forEach(btn => {
+  document.querySelectorAll('.ribbon-tab').forEach(btn => {
     btn.classList.toggle('active', btn.getAttribute('data-tab') === tab);
+  });
+  document.querySelectorAll('.ribbon-pane').forEach(pane => {
+    pane.classList.toggle('hidden', pane.getAttribute('data-ribbon-for') !== tab);
   });
 }
 
@@ -194,8 +281,14 @@ function renderAll() {
   document.querySelector('[data-tab="pwg"]').classList.toggle('hidden', !hasMod('PWG_PROJECTS'));
   document.querySelector('[data-tab="accounts"]').classList.toggle('hidden', !hasMod('ACCOUNT_MANAGEMENT'));
 
-  document.getElementById('openSheetLink').href = 'https://docs.google.com/spreadsheets/d/' + workspace.spreadsheetId + '/edit';
-  document.getElementById('openDriveLink').href = 'https://drive.google.com/drive/folders/' + workspace.driveFolderId;
+  const sheetUrl = 'https://docs.google.com/spreadsheets/d/' + workspace.spreadsheetId + '/edit';
+  const driveUrl = 'https://drive.google.com/drive/folders/' + workspace.driveFolderId;
+  document.getElementById('openSheetLink').href = sheetUrl;
+  document.getElementById('openDriveLink').href = driveUrl;
+  const rSheet = document.getElementById('ribbonSheetLink');
+  const rDrive = document.getElementById('ribbonDriveLink');
+  if (rSheet) rSheet.href = sheetUrl;
+  if (rDrive) rDrive.href = driveUrl;
 
   renderKpis();
   renderOverviewBatches();
@@ -281,12 +374,18 @@ function renderPolesTable() {
 }
 
 function renderIssuesTable() {
+  if (!workspace) return;
   const tbl = document.getElementById('issuesTable');
   tbl.textContent = '';
   const head = el('tr');
   ['Pole', 'Severity', 'Issue & Description', 'Status', 'Photo', 'PWG Action'].forEach(h => head.appendChild(el('th', null, h)));
   tbl.appendChild(head);
-  workspace.issues.forEach(i => {
+  const filtered = workspace.issues.filter(i => {
+    if (currentIssueFilter === 'OPEN') return i.status !== 'RESOLVED';
+    if (currentIssueFilter === 'RESOLVED') return i.status === 'RESOLVED';
+    return true;
+  });
+  filtered.forEach(i => {
     const tr = el('tr');
     tr.appendChild(el('td', { className: 'mono' }, i.poleNumber));
     tr.appendChild(el('td', null, i.severity));

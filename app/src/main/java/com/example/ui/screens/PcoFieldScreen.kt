@@ -50,6 +50,8 @@ fun PcoFieldScreen(
         description: String,
         photoUri: Uri?
     ) -> Unit,
+    onToggleOfflineFiling: (Boolean) -> Unit,
+    onManualPushSync: () -> Unit,
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
@@ -105,6 +107,22 @@ fun PcoFieldScreen(
                     )
                 }
             }
+        }
+
+        // Online / Offline Filing Mode & Pending Sync Queue (Default = Online)
+        item {
+            OfflineFilingControlCard(
+                offlineFilingMode = uiState.offlineFilingMode,
+                isDeviceOnline = uiState.isDeviceOnline,
+                networkTransportLabel = uiState.networkTransportLabel,
+                isGoogleConnected = uiState.isGoogleConnected,
+                isSyncing = uiState.isSyncing,
+                hasPendingSync = ws.hasPendingSync,
+                pendingPhotoUploadsCount = uiState.pendingPhotoUploadsCount,
+                dailyUsageLabel = "${uiState.dataUsage.totalFormatted} / ${uiState.dataUsage.dailyLimitMb} MB",
+                onToggleOfflineFiling = onToggleOfflineFiling,
+                onManualPushSync = onManualPushSync
+            )
         }
 
         // Batch Picker

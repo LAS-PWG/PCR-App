@@ -1,6 +1,7 @@
 package com.example.data.repository
 
 import android.content.Context
+import com.example.data.local.DailyDataUsageTracker
 import com.example.data.local.LocalWorkspaceStore
 import com.example.data.local.PhotoWatermarkEngine
 import com.example.data.local.SavedSession
@@ -16,10 +17,19 @@ data class DrivePhotoUploadResult(
     val webViewLink: String
 )
 
+data class PendingSyncOutcome(
+    val workspace: WorkspaceData,
+    val photosUploaded: Int,
+    val photosFailed: Int
+)
+
 class PoleReportRepository(
     private val context: Context,
+    val dataUsageTracker: DailyDataUsageTracker = DailyDataUsageTracker(context),
     private val localStore: LocalWorkspaceStore = LocalWorkspaceStore(context),
-    private val networkClient: GoogleWorkspaceNetworkClient = GoogleWorkspaceNetworkClient()
+    private val networkClient: GoogleWorkspaceNetworkClient = GoogleWorkspaceNetworkClient { tx, rx, isPhoto, isSync ->
+        dataUsageTracker.recordApiTransfer(tx, rx, isPhotoUpload = isPhoto, isSyncCall = isSync)
+    }
 ) {
     suspend fun loadLocalWorkspace(): WorkspaceData = localStore.loadWorkspace()
 
@@ -31,6 +41,9 @@ class PoleReportRepository(
 
     suspend fun saveGoogleProfile(email: String, displayName: String) =
         localStore.saveGoogleProfile(email, displayName)
+
+    suspend fun saveOfflineFilingMode(enabled: Boolean) =
+        localStore.saveOfflineFilingMode(enabled)
 
     suspend fun clearSession() = localStore.clearSession()
 
@@ -212,6 +225,68 @@ class PoleReportRepository(
                 if (id.isNotBlank()) "https://drive.google.com/file/d/$id/view" else ""
             }
             DrivePhotoUploadResult(driveFileId = id, webViewLink = link)
+        }
+    }
+
+    suspend fun syncPendingPhotosAndPush(
+        accessToken: String,
+        workspace: WorkspaceData
+    ): Result<PendingSyncOutcome> = withContext(Dispatchers.IO) {
+        var current = workspace
+        var uploaded = 0
+        var failed = 0
+
+        suspend fun uploadIfLocalPending(localPath: String, existingDriveId: String): DrivePhotoUploadResult? {
+            if (existingDriveId.isNotBlank() || localPath.isBlank()) return null
+            val file = File(localPath)
+            if (!file.exists()) return null
+            val res = uploadPhotoToGoogleDrive(accessToken, current.driveFolderId, file)
+            return res.fold(
+                onSuccess = {
+                    uploaded++
+                    it
+                },
+                onFailure = {
+                    failed++
+                    null
+                }
+            )
+        }
+
+        val updatedPoles = current.poles.map { pole ->
+            val res = uploadIfLocalPending(pole.refImageLocalPath, pole.refImageDriveId)
+            if (res != null) pole.copy(refImageDriveId = res.driveFileId, refImageUrl = res.webViewLink) else pole
+        }
+        val updatedFieldUpdates = current.fieldUpdates.map { upd ->
+            val res = uploadIfLocalPending(upd.photoLocalPath, upd.photoDriveId)
+            if (res != null) upd.copy(photoDriveId = res.driveFileId, photoUrl = res.webViewLink) else upd
+        }
+        val updatedIssues = current.issues.map { iss ->
+            val res = uploadIfLocalPending(iss.photoLocalPath, iss.photoDriveId)
+            if (res != null) iss.copy(photoDriveId = res.driveFileId, photoUrl = res.webViewLink) else iss
+        }
+        val updatedFinal = current.finalInspections.map { fin ->
+            val res = uploadIfLocalPending(fin.photoLocalPath, fin.photoDriveId)
+            if (res != null) fin.copy(photoDriveId = res.driveFileId, photoUrl = res.webViewLink) else fin
+        }
+
+        current = current.copy(
+            poles = updatedPoles,
+            fieldUpdates = updatedFieldUpdates,
+            issues = updatedIssues,
+            finalInspections = updatedFinal
+        )
+        localStore.saveWorkspace(current)
+
+        val pushResult = pushAllToGoogleSheets(accessToken, current)
+        pushResult.map { syncedWorkspace ->
+            val finalWs = if (failed > 0) syncedWorkspace.copy(hasPendingSync = true) else syncedWorkspace
+            if (failed > 0) localStore.saveWorkspace(finalWs)
+            PendingSyncOutcome(
+                workspace = finalWs,
+                photosUploaded = uploaded,
+                photosFailed = failed
+            )
         }
     }
 }

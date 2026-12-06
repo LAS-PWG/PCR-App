@@ -25,6 +25,7 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import com.example.BuildConfig
 import com.example.R
 import com.example.domain.model.*
 import com.example.ui.components.*
@@ -38,6 +39,9 @@ fun DashboardScreen(
     onSelectBatchAndGo: (String, NavTab) -> Unit,
     onConnectOrSync: () -> Unit,
     onOpenSyncSheet: () -> Unit,
+    onToggleOfflineFiling: (Boolean) -> Unit,
+    onUpdateDataLimitMb: (Int) -> Unit,
+    onResetDailyDataUsage: () -> Unit,
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
@@ -125,11 +129,40 @@ fun DashboardScreen(
             GoogleSyncBanner(
                 isConnected = uiState.isGoogleConnected,
                 isSyncing = uiState.isSyncing,
-                hasPendingSync = ws.hasPendingSync,
+                hasPendingSync = uiState.hasAnyPendingOfflineData,
                 lastSyncedAt = ws.lastSyncedAt,
                 onConnectOrSync = onConnectOrSync,
                 onOpenSyncSheet = onOpenSyncSheet
             )
+        }
+
+        // Daily App Data Usage Monitor (for limited mobile data allocations)
+        item {
+            DailyDataUsageCard(
+                usage = uiState.dataUsage,
+                networkTransportLabel = uiState.networkTransportLabel,
+                isDeviceOnline = uiState.isDeviceOnline,
+                onUpdateLimitMb = onUpdateDataLimitMb,
+                onResetToday = onResetDailyDataUsage
+            )
+        }
+
+        // Offline Filing & Pending Sync Queue (shown when offline, in offline filing mode, or items queued)
+        if (uiState.offlineFilingMode || !uiState.isDeviceOnline || uiState.hasAnyPendingOfflineData) {
+            item {
+                OfflineFilingControlCard(
+                    offlineFilingMode = uiState.offlineFilingMode,
+                    isDeviceOnline = uiState.isDeviceOnline,
+                    networkTransportLabel = uiState.networkTransportLabel,
+                    isGoogleConnected = uiState.isGoogleConnected,
+                    isSyncing = uiState.isSyncing,
+                    hasPendingSync = ws.hasPendingSync,
+                    pendingPhotoUploadsCount = uiState.pendingPhotoUploadsCount,
+                    dailyUsageLabel = "${uiState.dataUsage.totalFormatted} / ${uiState.dataUsage.dailyLimitMb} MB",
+                    onToggleOfflineFiling = onToggleOfflineFiling,
+                    onManualPushSync = onConnectOrSync
+                )
+            }
         }
 
         // 2x2 Engineering KPI Grid
@@ -360,6 +393,53 @@ fun DashboardScreen(
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
                     }
+                }
+            }
+        }
+
+        // About & Disclosure Footer Card
+        item {
+            OutlinedCard(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .testTag("about_disclosure_card"),
+                shape = RoundedCornerShape(14.dp),
+                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                colors = CardDefaults.outlinedCardColors(containerColor = MaterialTheme.colorScheme.surface)
+            ) {
+                Column(
+                    modifier = Modifier.padding(14.dp),
+                    verticalArrangement = Arrangement.spacedBy(4.dp)
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Filled.Info,
+                                contentDescription = "About",
+                                tint = MaterialTheme.colorScheme.primary,
+                                modifier = Modifier.size(18.dp)
+                            )
+                            Text("About Pole Report", style = MaterialTheme.typography.titleSmall)
+                        }
+                        TechCodeChip(text = "v${BuildConfig.VERSION_NAME}")
+                    }
+                    Text(
+                        text = "Created By: Engr Louie Sarmiento - 2026",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurface
+                    )
+                    Text(
+                        text = "Disclosure: Created Using AI Vibe Coding",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
                 }
             }
         }

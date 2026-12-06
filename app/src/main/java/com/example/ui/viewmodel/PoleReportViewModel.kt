@@ -4,6 +4,8 @@ import android.app.Application
 import android.net.Uri
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
+import com.example.data.local.DailyDataUsageState
+import com.example.data.local.NetworkStatusMonitor
 import com.example.data.local.PhotoWatermarkEngine
 import com.example.data.local.WatermarkDetails
 import com.example.data.remote.AppUpdateChecker
@@ -40,6 +42,10 @@ data class MainUiState(
     val isGoogleConnected: Boolean = false,
     val googleEmail: String = "",
     val googleDisplayName: String = "",
+    val isDeviceOnline: Boolean = true,
+    val networkTransportLabel: String = "Online",
+    val offlineFilingMode: Boolean = false,
+    val dataUsage: DailyDataUsageState = DailyDataUsageState(),
     val syncStatusMessage: String = "",
     val snackbarMessage: String? = null,
     val errorMessage: String? = null,
@@ -57,10 +63,23 @@ data class MainUiState(
             val user = currentUser ?: return emptyList()
             return NavTab.entries.filter { user.hasModule(it.module) }
         }
+
+    val pendingPhotoUploadsCount: Int
+        get() {
+            val p = workspace.poles.count { it.refImageLocalPath.isNotBlank() && it.refImageDriveId.isBlank() }
+            val u = workspace.fieldUpdates.count { it.photoLocalPath.isNotBlank() && it.photoDriveId.isBlank() }
+            val i = workspace.issues.count { it.photoLocalPath.isNotBlank() && it.photoDriveId.isBlank() }
+            val f = workspace.finalInspections.count { it.photoLocalPath.isNotBlank() && it.photoDriveId.isBlank() }
+            return p + u + i + f
+        }
+
+    val hasAnyPendingOfflineData: Boolean
+        get() = workspace.hasPendingSync || pendingPhotoUploadsCount > 0
 }
 
 class PoleReportViewModel(application: Application) : AndroidViewModel(application) {
     private val repository = PoleReportRepository(application.applicationContext)
+    private val networkMonitor = NetworkStatusMonitor(application.applicationContext)
 
     // Keep short-lived Google OAuth access token strictly in memory (never written to plaintext prefs)
     private var googleAccessToken: String? = null
@@ -70,6 +89,47 @@ class PoleReportViewModel(application: Application) : AndroidViewModel(applicati
 
     init {
         loadInitialState()
+        observeDataUsage()
+        observeConnectivity()
+    }
+
+    override fun onCleared() {
+        super.onCleared()
+        networkMonitor.unregister()
+    }
+
+    private fun observeDataUsage() {
+        viewModelScope.launch {
+            repository.dataUsageTracker.usage.collect { usage ->
+                _uiState.update { it.copy(dataUsage = usage) }
+            }
+        }
+    }
+
+    private fun observeConnectivity() {
+        viewModelScope.launch {
+            var wasOffline = false
+            networkMonitor.status.collect { net ->
+                _uiState.update {
+                    it.copy(
+                        isDeviceOnline = net.isOnline,
+                        networkTransportLabel = net.transportLabel
+                    )
+                }
+                if (wasOffline && net.isOnline) {
+                    val state = _uiState.value
+                    // When internet returns and user is in default Online Mode with pending items, auto-sync
+                    if (!state.offlineFilingMode && state.hasAnyPendingOfflineData && !googleAccessToken.isNullOrBlank()) {
+                        syncPushToSheets(silent = false)
+                    } else if (state.hasAnyPendingOfflineData) {
+                        _uiState.update {
+                            it.copy(snackbarMessage = "Internet restored (${net.transportLabel}). Tap Sync to push pending offline entries.")
+                        }
+                    }
+                }
+                wasOffline = !net.isOnline
+            }
+        }
     }
 
     private fun loadInitialState() {
@@ -81,6 +141,7 @@ class PoleReportViewModel(application: Application) : AndroidViewModel(applicati
             val session = repository.loadSession()
             val activeUser = workspace.users.firstOrNull { it.id == session.activeUserId && it.active }
             val defaultTab = activeUser?.let { firstAllowedTab(it) } ?: NavTab.DASHBOARD
+            val net = networkMonitor.readCurrentStatus()
             _uiState.update {
                 it.copy(
                     isLoading = false,
@@ -89,11 +150,54 @@ class PoleReportViewModel(application: Application) : AndroidViewModel(applicati
                     selectedTab = defaultTab,
                     googleEmail = session.googleEmail,
                     googleDisplayName = session.googleDisplayName,
+                    offlineFilingMode = session.offlineFilingMode,
+                    isDeviceOnline = net.isOnline,
+                    networkTransportLabel = net.transportLabel,
                     selectedProjectId = workspace.projects.firstOrNull()?.id,
                     selectedBatchId = workspace.batches.firstOrNull()?.id,
                     selectedPoleId = workspace.poles.firstOrNull()?.id
                 )
             }
+        }
+    }
+
+    fun setOfflineFilingMode(enabled: Boolean) {
+        viewModelScope.launch {
+            repository.saveOfflineFilingMode(enabled)
+            _uiState.update {
+                it.copy(
+                    offlineFilingMode = enabled,
+                    snackbarMessage = if (enabled) {
+                        "Offline Filing Mode ON — entries & photos save locally until you tap Sync."
+                    } else {
+                        "Online Mode restored (default) — new updates sync automatically when connected."
+                    }
+                )
+            }
+            val state = _uiState.value
+            if (!enabled && state.isDeviceOnline && state.hasAnyPendingOfflineData && !googleAccessToken.isNullOrBlank()) {
+                syncPushToSheets(silent = false)
+            }
+        }
+    }
+
+    fun updateDailyDataLimitMb(limitMb: Int) {
+        viewModelScope.launch {
+            repository.dataUsageTracker.updateDailyLimitMb(limitMb)
+            _uiState.update { it.copy(snackbarMessage = "Daily data limit set to $limitMb MB") }
+        }
+    }
+
+    fun resetDailyDataUsage() {
+        viewModelScope.launch {
+            repository.dataUsageTracker.resetTodayUsage()
+            _uiState.update { it.copy(snackbarMessage = "Today's data usage counter reset") }
+        }
+    }
+
+    fun refreshDataUsageStats() {
+        viewModelScope.launch {
+            repository.dataUsageTracker.refreshFromSystemStats()
         }
     }
 
@@ -236,15 +340,68 @@ class PoleReportViewModel(application: Application) : AndroidViewModel(applicati
 
     // ==================== GOOGLE OAUTH & SHEETS/DRIVE SYNC ====================
 
+    fun onSilentGoogleTokenAcquired(token: String) {
+        if (googleAccessToken != null || token.isBlank()) return
+        googleAccessToken = token.trim()
+        _uiState.update {
+            it.copy(
+                isGoogleConnected = true,
+                syncStatusMessage = "Google session restored automatically"
+            )
+        }
+        val state = _uiState.value
+        if (state.isDeviceOnline && !state.offlineFilingMode && state.hasAnyPendingOfflineData) {
+            syncPushToSheets(silent = true)
+        }
+    }
+
     fun onGoogleTokenAcquired(token: String) {
         googleAccessToken = token.trim()
         viewModelScope.launch {
+            val currentState = _uiState.value
+            if (!currentState.isDeviceOnline) {
+                _uiState.update {
+                    it.copy(
+                        isSyncing = false,
+                        isGoogleConnected = true,
+                        snackbarMessage = "Google token ready. Waiting for internet connection to sync."
+                    )
+                }
+                return@launch
+            }
             _uiState.update { it.copy(isSyncing = true, syncStatusMessage = "Connecting to Google Sheets & Drive...") }
             val profileResult = repository.fetchGoogleUserInfo(googleAccessToken!!)
             val email = profileResult.getOrNull()?.email.orEmpty()
             val name = profileResult.getOrNull()?.name.orEmpty()
             if (email.isNotBlank()) {
                 repository.saveGoogleProfile(email, name)
+            }
+
+            // If device has pending offline edits/photos, push them first so offline work is never overwritten!
+            if (currentState.hasAnyPendingOfflineData) {
+                val pushRes = repository.syncPendingPhotosAndPush(googleAccessToken!!, currentState.workspace)
+                pushRes.onSuccess { outcome ->
+                    _uiState.update { state ->
+                        state.copy(
+                            isSyncing = false,
+                            isGoogleConnected = true,
+                            googleEmail = email.ifBlank { state.googleEmail },
+                            googleDisplayName = name.ifBlank { state.googleDisplayName },
+                            workspace = outcome.workspace,
+                            syncStatusMessage = "Connected & pushed ${outcome.photosUploaded} photo(s) at ${outcome.workspace.lastSyncedAt}",
+                            snackbarMessage = "Connected & synced offline queue (${outcome.photosUploaded} photo(s) uploaded)"
+                        )
+                    }
+                }.onFailure { err ->
+                    _uiState.update {
+                        it.copy(
+                            isSyncing = false,
+                            isGoogleConnected = true,
+                            errorMessage = err.localizedMessage ?: "Failed syncing offline queue."
+                        )
+                    }
+                }
+                return@launch
             }
 
             val pullResult = repository.pullFromGoogleSheets(googleAccessToken!!, _uiState.value.workspace)
@@ -301,6 +458,10 @@ class PoleReportViewModel(application: Application) : AndroidViewModel(applicati
     }
 
     fun syncPullFromSheets() {
+        if (!_uiState.value.isDeviceOnline) {
+            _uiState.update { it.copy(errorMessage = "Device is offline. Reconnect to internet to pull from Google Sheets.") }
+            return
+        }
         val token = googleAccessToken
         if (token.isNullOrBlank()) {
             _uiState.update { it.copy(errorMessage = "Authorize Google Sheets & Drive first.") }
@@ -328,26 +489,57 @@ class PoleReportViewModel(application: Application) : AndroidViewModel(applicati
         }
     }
 
-    fun syncPushToSheets() {
+    fun syncPushToSheets(silent: Boolean = false) {
+        if (!_uiState.value.isDeviceOnline) {
+            if (!silent) {
+                _uiState.update { it.copy(errorMessage = "No internet connection. Your entries & photos stay safely queued locally.") }
+            }
+            return
+        }
         val token = googleAccessToken
         if (token.isNullOrBlank()) {
-            _uiState.update { it.copy(errorMessage = "Authorize Google Sheets & Drive first.") }
+            if (!silent) {
+                _uiState.update { it.copy(errorMessage = "Authorize Google Sheets & Drive first to push pending data.") }
+            }
             return
         }
         viewModelScope.launch {
-            _uiState.update { it.copy(isSyncing = true, syncStatusMessage = "Pushing updates to Google Sheets...") }
-            val result = repository.pushAllToGoogleSheets(token, _uiState.value.workspace)
-            result.onSuccess { updated ->
+            val pendingPhotos = _uiState.value.pendingPhotoUploadsCount
+            _uiState.update {
+                it.copy(
+                    isSyncing = true,
+                    syncStatusMessage = if (pendingPhotos > 0) {
+                        "Uploading $pendingPhotos queued photo(s) & pushing Sheets..."
+                    } else {
+                        "Pushing updates to Google Sheets..."
+                    }
+                )
+            }
+            val result = repository.syncPendingPhotosAndPush(token, _uiState.value.workspace)
+            result.onSuccess { outcome ->
+                val photoSummary = when {
+                    outcome.photosUploaded > 0 && outcome.photosFailed > 0 ->
+                        "${outcome.photosUploaded} photo(s) uploaded, ${outcome.photosFailed} still queued"
+                    outcome.photosUploaded > 0 ->
+                        "${outcome.photosUploaded} queued photo(s) uploaded to Drive & Sheet synced"
+                    else ->
+                        "All tables synced to Google Sheets"
+                }
                 _uiState.update {
                     it.copy(
                         isSyncing = false,
-                        workspace = updated,
-                        syncStatusMessage = "Synced at ${updated.lastSyncedAt}",
-                        snackbarMessage = "All tables synced to Google Sheets"
+                        workspace = outcome.workspace,
+                        syncStatusMessage = "Synced at ${outcome.workspace.lastSyncedAt}",
+                        snackbarMessage = if (silent) it.snackbarMessage else photoSummary
                     )
                 }
             }.onFailure { err ->
-                _uiState.update { it.copy(isSyncing = false, errorMessage = err.localizedMessage ?: "Push failed") }
+                _uiState.update {
+                    it.copy(
+                        isSyncing = false,
+                        errorMessage = if (silent) it.errorMessage else (err.localizedMessage ?: "Push failed — data kept safely offline.")
+                    )
+                }
             }
         }
     }
@@ -564,7 +756,7 @@ class PoleReportViewModel(application: Application) : AndroidViewModel(applicati
                 if (copied != null) {
                     localPath = copied.absolutePath
                     val token = googleAccessToken
-                    if (!token.isNullOrBlank()) {
+                    if (shouldSyncOnlineNow() && !token.isNullOrBlank()) {
                         val up = repository.uploadPhotoToGoogleDrive(token, _uiState.value.workspace.driveFolderId, copied)
                         up.onSuccess { res ->
                             driveId = res.driveFileId
@@ -712,17 +904,21 @@ class PoleReportViewModel(application: Application) : AndroidViewModel(applicati
                 if (stampedFile != null) {
                     localPath = stampedFile.absolutePath
                     val token = googleAccessToken
-                    if (!token.isNullOrBlank()) {
+                    if (shouldSyncOnlineNow() && !token.isNullOrBlank()) {
                         val up = repository.uploadPhotoToGoogleDrive(token, _uiState.value.workspace.driveFolderId, stampedFile)
                         up.onSuccess { res ->
                             driveId = res.driveFileId
                             driveUrl = res.webViewLink
                             uploadNote = " • Watermarked photo uploaded to Drive"
-                        }.onFailure { err ->
-                            uploadNote = " • Photo saved locally (Drive upload failed: ${err.localizedMessage})"
+                        }.onFailure {
+                            uploadNote = " • Photo queued locally for sync"
                         }
+                    } else if (_uiState.value.offlineFilingMode) {
+                        uploadNote = " • Saved in Offline Filing queue"
+                    } else if (!_uiState.value.isDeviceOnline) {
+                        uploadNote = " • No internet — queued locally for sync"
                     } else {
-                        uploadNote = " • Watermarked photo saved locally (Connect Google to upload to Drive)"
+                        uploadNote = " • Watermarked photo saved locally (Connect Google to sync)"
                     }
                 }
                 _uiState.update { it.copy(isUploadingPhoto = false) }
@@ -806,12 +1002,14 @@ class PoleReportViewModel(application: Application) : AndroidViewModel(applicati
                 }
                 if (stamped != null) {
                     localPath = stamped.absolutePath
-                    googleAccessToken?.takeIf { it.isNotBlank() }?.let { token ->
-                        repository.uploadPhotoToGoogleDrive(token, _uiState.value.workspace.driveFolderId, stamped)
-                            .onSuccess { res ->
-                                driveId = res.driveFileId
-                                driveUrl = res.webViewLink
-                            }
+                    if (shouldSyncOnlineNow()) {
+                        googleAccessToken?.takeIf { it.isNotBlank() }?.let { token ->
+                            repository.uploadPhotoToGoogleDrive(token, _uiState.value.workspace.driveFolderId, stamped)
+                                .onSuccess { res ->
+                                    driveId = res.driveFileId
+                                    driveUrl = res.webViewLink
+                                }
+                        }
                     }
                 }
                 _uiState.update { it.copy(isUploadingPhoto = false) }
@@ -907,12 +1105,14 @@ class PoleReportViewModel(application: Application) : AndroidViewModel(applicati
                 }
                 if (stamped != null) {
                     localPath = stamped.absolutePath
-                    googleAccessToken?.takeIf { it.isNotBlank() }?.let { token ->
-                        repository.uploadPhotoToGoogleDrive(token, _uiState.value.workspace.driveFolderId, stamped)
-                            .onSuccess { res ->
-                                driveId = res.driveFileId
-                                driveUrl = res.webViewLink
-                            }
+                    if (shouldSyncOnlineNow()) {
+                        googleAccessToken?.takeIf { it.isNotBlank() }?.let { token ->
+                            repository.uploadPhotoToGoogleDrive(token, _uiState.value.workspace.driveFolderId, stamped)
+                                .onSuccess { res ->
+                                    driveId = res.driveFileId
+                                    driveUrl = res.webViewLink
+                                }
+                        }
                     }
                 }
                 _uiState.update { it.copy(isUploadingPhoto = false) }
@@ -1096,18 +1296,21 @@ class PoleReportViewModel(application: Application) : AndroidViewModel(applicati
         }
     }
 
+    private fun shouldSyncOnlineNow(): Boolean =
+        !_uiState.value.offlineFilingMode && _uiState.value.isDeviceOnline
+
     private fun autoSyncIfConnected(workspace: WorkspaceData) {
         val token = googleAccessToken
-        if (token.isNullOrBlank()) return
+        if (token.isNullOrBlank() || !shouldSyncOnlineNow()) return
         viewModelScope.launch {
             _uiState.update { it.copy(isSyncing = true) }
-            repository.pushAllToGoogleSheets(token, workspace)
-                .onSuccess { synced ->
+            repository.syncPendingPhotosAndPush(token, workspace)
+                .onSuccess { outcome ->
                     _uiState.update {
                         it.copy(
                             isSyncing = false,
-                            workspace = synced,
-                            syncStatusMessage = "Synced at ${synced.lastSyncedAt}"
+                            workspace = outcome.workspace,
+                            syncStatusMessage = "Synced at ${outcome.workspace.lastSyncedAt}"
                         )
                     }
                 }
