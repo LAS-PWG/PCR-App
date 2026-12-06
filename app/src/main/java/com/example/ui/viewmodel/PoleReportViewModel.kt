@@ -1,0 +1,1119 @@
+package com.example.ui.viewmodel
+
+import android.app.Application
+import android.net.Uri
+import androidx.lifecycle.AndroidViewModel
+import androidx.lifecycle.viewModelScope
+import com.example.data.local.PhotoWatermarkEngine
+import com.example.data.local.WatermarkDetails
+import com.example.data.remote.AppUpdateChecker
+import com.example.data.remote.AppUpdateInfo
+import com.example.data.remote.GoogleSheetsMapper
+import com.example.data.repository.PoleReportRepository
+import com.example.domain.model.*
+import com.example.security.PasswordHasher
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import java.io.File
+
+enum class NavTab(val route: String, val module: AppModule) {
+    DASHBOARD("dashboard", AppModule.DASHBOARD),
+    PWG_SETUP("pwg_setup", AppModule.PWG_PROJECTS),
+    PCO_FIELD("pco_field", AppModule.PCO_FIELD_UPDATES),
+    ISSUES("issues", AppModule.ISSUE_MONITORING),
+    FINAL_REPORT("final_report", AppModule.FINAL_INSPECTION),
+    ACCOUNTS("accounts", AppModule.ACCOUNT_MANAGEMENT)
+}
+
+data class MainUiState(
+    val isLoading: Boolean = true,
+    val isSyncing: Boolean = false,
+    val isUploadingPhoto: Boolean = false,
+    val workspace: WorkspaceData = WorkspaceData(),
+    val currentUser: UserAccount? = null,
+    val selectedTab: NavTab = NavTab.DASHBOARD,
+    val isGoogleConnected: Boolean = false,
+    val googleEmail: String = "",
+    val googleDisplayName: String = "",
+    val syncStatusMessage: String = "",
+    val snackbarMessage: String? = null,
+    val errorMessage: String? = null,
+    val selectedProjectId: String? = null,
+    val selectedBatchId: String? = null,
+    val selectedPoleId: String? = null,
+    val isCheckingUpdate: Boolean = false,
+    val availableUpdate: AppUpdateInfo? = null
+) {
+    val needsFirstRunSetup: Boolean
+        get() = !isLoading && workspace.users.isEmpty()
+
+    val availableTabs: List<NavTab>
+        get() {
+            val user = currentUser ?: return emptyList()
+            return NavTab.entries.filter { user.hasModule(it.module) }
+        }
+}
+
+class PoleReportViewModel(application: Application) : AndroidViewModel(application) {
+    private val repository = PoleReportRepository(application.applicationContext)
+
+    // Keep short-lived Google OAuth access token strictly in memory (never written to plaintext prefs)
+    private var googleAccessToken: String? = null
+
+    private val _uiState = MutableStateFlow(MainUiState())
+    val uiState: StateFlow<MainUiState> = _uiState.asStateFlow()
+
+    init {
+        loadInitialState()
+    }
+
+    private fun loadInitialState() {
+        viewModelScope.launch {
+            val loaded = repository.loadLocalWorkspace()
+            val workspace = if (loaded.webPortalUrl.isBlank()) {
+                loaded.copy(webPortalUrl = WorkspaceConfig.DEFAULT_WEB_PORTAL_URL)
+            } else loaded
+            val session = repository.loadSession()
+            val activeUser = workspace.users.firstOrNull { it.id == session.activeUserId && it.active }
+            val defaultTab = activeUser?.let { firstAllowedTab(it) } ?: NavTab.DASHBOARD
+            _uiState.update {
+                it.copy(
+                    isLoading = false,
+                    workspace = workspace,
+                    currentUser = activeUser,
+                    selectedTab = defaultTab,
+                    googleEmail = session.googleEmail,
+                    googleDisplayName = session.googleDisplayName,
+                    selectedProjectId = workspace.projects.firstOrNull()?.id,
+                    selectedBatchId = workspace.batches.firstOrNull()?.id,
+                    selectedPoleId = workspace.poles.firstOrNull()?.id
+                )
+            }
+        }
+    }
+
+    private fun firstAllowedTab(user: UserAccount): NavTab =
+        NavTab.entries.firstOrNull { user.hasModule(it.module) } ?: NavTab.DASHBOARD
+
+    fun consumeMessages() {
+        _uiState.update { it.copy(snackbarMessage = null, errorMessage = null) }
+    }
+
+    fun selectTab(tab: NavTab) {
+        val user = _uiState.value.currentUser ?: return
+        if (!user.hasModule(tab.module)) {
+            _uiState.update { it.copy(errorMessage = "Access denied: ${tab.module.label} is disabled for your account.") }
+            return
+        }
+        _uiState.update { it.copy(selectedTab = tab) }
+    }
+
+    fun selectProject(projectId: String?) {
+        val batchesForProject = _uiState.value.workspace.batches.filter { projectId == null || it.projectId == projectId }
+        val firstBatch = batchesForProject.firstOrNull()?.id
+        val firstPole = _uiState.value.workspace.poles.firstOrNull { firstBatch == null || it.batchId == firstBatch }?.id
+        _uiState.update {
+            it.copy(
+                selectedProjectId = projectId,
+                selectedBatchId = firstBatch,
+                selectedPoleId = firstPole
+            )
+        }
+    }
+
+    fun selectBatch(batchId: String?) {
+        val firstPole = _uiState.value.workspace.poles.firstOrNull { batchId == null || it.batchId == batchId }?.id
+        _uiState.update { it.copy(selectedBatchId = batchId, selectedPoleId = firstPole) }
+    }
+
+    fun selectPole(poleId: String?) {
+        _uiState.update { it.copy(selectedPoleId = poleId) }
+    }
+
+    // ==================== AUTH & FIRST-RUN BOOTSTRAP ====================
+
+    fun completeFirstRunAdminSetup(
+        fullName: String,
+        username: String,
+        email: String,
+        password: String
+    ) {
+        val cleanName = fullName.trim()
+        val cleanUser = username.trim().lowercase()
+        val cleanEmail = email.trim().lowercase()
+        if (cleanName.isBlank() || cleanUser.length < 3 || password.length < 6) {
+            _uiState.update { it.copy(errorMessage = "Enter a full name, username (3+ chars), and password (6+ chars).") }
+            return
+        }
+        viewModelScope.launch {
+            val (salt, hash) = withContext(Dispatchers.Default) {
+                PasswordHasher.hashPassword(password.toCharArray())
+            }
+            val admin = UserAccount(
+                id = "USR-ADMIN-${System.currentTimeMillis()}",
+                username = cleanUser,
+                email = cleanEmail,
+                fullName = cleanName,
+                role = AppRole.ADMIN,
+                passwordSalt = salt,
+                passwordHash = hash,
+                active = true,
+                enabledModules = AppModule.entries.toList(),
+                createdAt = PhotoWatermarkEngine.nowFormatted()
+            )
+            val updated = _uiState.value.workspace.copy(
+                users = listOf(admin),
+                hasPendingSync = true
+            )
+            repository.saveLocalWorkspace(updated)
+            repository.saveActiveUserId(admin.id)
+            _uiState.update {
+                it.copy(
+                    workspace = updated,
+                    currentUser = admin,
+                    selectedTab = NavTab.DASHBOARD,
+                    snackbarMessage = "Admin account created. Connect Google OAuth to sync with your Sheet."
+                )
+            }
+            autoSyncIfConnected(updated)
+        }
+    }
+
+    fun signInWithCredentials(identifier: String, password: String) {
+        val cleanId = identifier.trim().lowercase()
+        if (cleanId.isBlank() || password.isBlank()) {
+            _uiState.update { it.copy(errorMessage = "Enter username/email and password.") }
+            return
+        }
+        viewModelScope.launch {
+            val user = _uiState.value.workspace.users.firstOrNull {
+                it.username.equals(cleanId, ignoreCase = true) ||
+                    (it.email.isNotBlank() && it.email.equals(cleanId, ignoreCase = true))
+            }
+            if (user == null) {
+                _uiState.update { it.copy(errorMessage = "Account not found. Pull from Google Sheets or ask your Admin.") }
+                return@launch
+            }
+            if (!user.active) {
+                _uiState.update { it.copy(errorMessage = "This account is deactivated. Contact your System Administrator.") }
+                return@launch
+            }
+            val valid = withContext(Dispatchers.Default) {
+                PasswordHasher.verifyPassword(password.toCharArray(), user.passwordSalt, user.passwordHash)
+            }
+            if (!valid) {
+                _uiState.update { it.copy(errorMessage = "Incorrect password.") }
+                return@launch
+            }
+            repository.saveActiveUserId(user.id)
+            _uiState.update {
+                it.copy(
+                    currentUser = user,
+                    selectedTab = firstAllowedTab(user),
+                    snackbarMessage = "Signed in as ${user.fullName} (${user.role.shortLabel})"
+                )
+            }
+        }
+    }
+
+    fun signOut() {
+        viewModelScope.launch {
+            repository.clearSession()
+            _uiState.update {
+                it.copy(
+                    currentUser = null,
+                    selectedTab = NavTab.DASHBOARD,
+                    snackbarMessage = "Signed out."
+                )
+            }
+        }
+    }
+
+    // ==================== GOOGLE OAUTH & SHEETS/DRIVE SYNC ====================
+
+    fun onGoogleTokenAcquired(token: String) {
+        googleAccessToken = token.trim()
+        viewModelScope.launch {
+            _uiState.update { it.copy(isSyncing = true, syncStatusMessage = "Connecting to Google Sheets & Drive...") }
+            val profileResult = repository.fetchGoogleUserInfo(googleAccessToken!!)
+            val email = profileResult.getOrNull()?.email.orEmpty()
+            val name = profileResult.getOrNull()?.name.orEmpty()
+            if (email.isNotBlank()) {
+                repository.saveGoogleProfile(email, name)
+            }
+
+            val pullResult = repository.pullFromGoogleSheets(googleAccessToken!!, _uiState.value.workspace)
+            pullResult.onSuccess { syncedWorkspace ->
+                var signedInUser = _uiState.value.currentUser
+                // If user is on login screen and their Google email matches an active system account, sign them in automatically
+                if (signedInUser == null && email.isNotBlank()) {
+                    signedInUser = syncedWorkspace.users.firstOrNull {
+                        it.active && it.email.equals(email, ignoreCase = true)
+                    }
+                    signedInUser?.let { repository.saveActiveUserId(it.id) }
+                } else if (signedInUser != null) {
+                    signedInUser = syncedWorkspace.users.firstOrNull { it.id == signedInUser.id && it.active } ?: signedInUser
+                }
+
+                _uiState.update { state ->
+                    state.copy(
+                        isSyncing = false,
+                        isGoogleConnected = true,
+                        googleEmail = email.ifBlank { state.googleEmail },
+                        googleDisplayName = name.ifBlank { state.googleDisplayName },
+                        workspace = syncedWorkspace,
+                        currentUser = signedInUser,
+                        selectedTab = signedInUser?.let { firstAllowedTab(it) } ?: state.selectedTab,
+                        syncStatusMessage = "Connected & synced at ${syncedWorkspace.lastSyncedAt}",
+                        snackbarMessage = "Connected to Google Sheets & Drive"
+                    )
+                }
+            }.onFailure { err ->
+                _uiState.update {
+                    it.copy(
+                        isSyncing = false,
+                        isGoogleConnected = false,
+                        errorMessage = err.localizedMessage ?: "Google Sheets sync failed."
+                    )
+                }
+            }
+        }
+    }
+
+    fun onGoogleAuthError(message: String) {
+        _uiState.update { it.copy(isSyncing = false, errorMessage = message) }
+    }
+
+    fun disconnectGoogle() {
+        googleAccessToken = null
+        _uiState.update {
+            it.copy(
+                isGoogleConnected = false,
+                syncStatusMessage = "Disconnected from Google OAuth",
+                snackbarMessage = "Google OAuth session cleared"
+            )
+        }
+    }
+
+    fun syncPullFromSheets() {
+        val token = googleAccessToken
+        if (token.isNullOrBlank()) {
+            _uiState.update { it.copy(errorMessage = "Authorize Google Sheets & Drive first.") }
+            return
+        }
+        viewModelScope.launch {
+            _uiState.update { it.copy(isSyncing = true, syncStatusMessage = "Pulling latest rows from Google Sheets...") }
+            val result = repository.pullFromGoogleSheets(token, _uiState.value.workspace)
+            result.onSuccess { updated ->
+                val refreshedUser = _uiState.value.currentUser?.let { cur ->
+                    updated.users.firstOrNull { it.id == cur.id } ?: cur
+                }
+                _uiState.update {
+                    it.copy(
+                        isSyncing = false,
+                        workspace = updated,
+                        currentUser = refreshedUser,
+                        syncStatusMessage = "Synced at ${updated.lastSyncedAt}",
+                        snackbarMessage = "Pulled ${updated.poles.size} poles & ${updated.issues.size} issues from Google Sheets"
+                    )
+                }
+            }.onFailure { err ->
+                _uiState.update { it.copy(isSyncing = false, errorMessage = err.localizedMessage ?: "Pull failed") }
+            }
+        }
+    }
+
+    fun syncPushToSheets() {
+        val token = googleAccessToken
+        if (token.isNullOrBlank()) {
+            _uiState.update { it.copy(errorMessage = "Authorize Google Sheets & Drive first.") }
+            return
+        }
+        viewModelScope.launch {
+            _uiState.update { it.copy(isSyncing = true, syncStatusMessage = "Pushing updates to Google Sheets...") }
+            val result = repository.pushAllToGoogleSheets(token, _uiState.value.workspace)
+            result.onSuccess { updated ->
+                _uiState.update {
+                    it.copy(
+                        isSyncing = false,
+                        workspace = updated,
+                        syncStatusMessage = "Synced at ${updated.lastSyncedAt}",
+                        snackbarMessage = "All tables synced to Google Sheets"
+                    )
+                }
+            }.onFailure { err ->
+                _uiState.update { it.copy(isSyncing = false, errorMessage = err.localizedMessage ?: "Push failed") }
+            }
+        }
+    }
+
+    fun updateWorkspaceIds(
+        spreadsheetId: String,
+        driveFolderId: String,
+        webPortalUrl: String = WorkspaceConfig.DEFAULT_WEB_PORTAL_URL,
+        githubRepo: String = ""
+    ) {
+        if (!requireModule(AppModule.ACCOUNT_MANAGEMENT)) return
+        val cleanSheet = spreadsheetId.trim()
+        val cleanDrive = driveFolderId.trim()
+        val cleanPortal = webPortalUrl.trim()
+        val cleanRepo = githubRepo.trim()
+        if (cleanSheet.length < 15 || cleanDrive.length < 15) {
+            _uiState.update { it.copy(errorMessage = "Enter valid Google Sheet ID and Drive Folder ID.") }
+            return
+        }
+        if (cleanPortal.isNotBlank() && !cleanPortal.startsWith("https://")) {
+            _uiState.update { it.copy(errorMessage = "Web Portal URL must start with https://") }
+            return
+        }
+        if (cleanRepo.isNotBlank() && !AppUpdateChecker.isValidRepoSlug(cleanRepo)) {
+            _uiState.update { it.copy(errorMessage = "GitHub repository must be formatted as owner/repo.") }
+            return
+        }
+        mutateWorkspace("Updated Cloud Endpoints, Portal URL & GitHub Repo") { ws ->
+            ws.copy(
+                spreadsheetId = cleanSheet,
+                driveFolderId = cleanDrive,
+                webPortalUrl = cleanPortal,
+                githubRepo = cleanRepo
+            )
+        }
+    }
+
+    fun checkForAppUpdate() {
+        val repo = _uiState.value.workspace.githubRepo.trim()
+        if (repo.isBlank()) {
+            _uiState.update { it.copy(errorMessage = "Set your GitHub repository (owner/repo) in Accounts first.") }
+            return
+        }
+        viewModelScope.launch {
+            _uiState.update { it.copy(isCheckingUpdate = true) }
+            val result = AppUpdateChecker.checkLatestGitHubRelease(repo)
+            result.onSuccess { info ->
+                _uiState.update {
+                    it.copy(
+                        isCheckingUpdate = false,
+                        availableUpdate = info,
+                        snackbarMessage = if (info.isUpdateAvailable) {
+                            "Update ${info.latestTag} is available on GitHub!"
+                        } else {
+                            "You are on the latest version (v${info.currentVersion})."
+                        }
+                    )
+                }
+            }.onFailure { err ->
+                _uiState.update {
+                    it.copy(
+                        isCheckingUpdate = false,
+                        errorMessage = err.localizedMessage ?: "Failed checking GitHub Releases."
+                    )
+                }
+            }
+        }
+    }
+
+    fun dismissUpdateDialog() {
+        _uiState.update { it.copy(availableUpdate = null) }
+    }
+
+    // ==================== PWG ENGINEER: PROJECTS, BATCHES, PCAs, POLES ====================
+
+    fun addProjectSite(siteCode: String, siteName: String, location: String) {
+        if (!requireModule(AppModule.PWG_PROJECTS)) return
+        val code = siteCode.trim().uppercase()
+        val name = siteName.trim()
+        if (code.isBlank() || name.isBlank()) {
+            _uiState.update { it.copy(errorMessage = "Site Code and Site Name are required.") }
+            return
+        }
+        val user = _uiState.value.currentUser!!
+        val project = ProjectSite(
+            id = "SITE-${System.currentTimeMillis()}",
+            siteCode = code,
+            siteName = name,
+            location = location.trim(),
+            createdBy = user.fullName,
+            createdAt = PhotoWatermarkEngine.nowFormatted()
+        )
+        mutateWorkspace("Project Site $code created") { ws ->
+            ws.copy(projects = ws.projects + project)
+        }
+        _uiState.update { it.copy(selectedProjectId = project.id) }
+    }
+
+    fun addProjectBatch(
+        projectId: String,
+        batchSuffix: String,
+        pcaNumbersRaw: String,
+        assignedPcoId: String
+    ) {
+        if (!requireModule(AppModule.PWG_PROJECTS)) return
+        val project = _uiState.value.workspace.projects.firstOrNull { it.id == projectId }
+        if (project == null) {
+            _uiState.update { it.copy(errorMessage = "Select a Project Site first.") }
+            return
+        }
+        val cleanSuffix = batchSuffix.trim()
+        if (cleanSuffix.isBlank()) {
+            _uiState.update { it.copy(errorMessage = "Enter a Batch number (e.g. 1 or 1.1).") }
+            return
+        }
+        val batchNumber = if (cleanSuffix.startsWith("${project.siteCode}-", ignoreCase = true)) {
+            cleanSuffix.uppercase()
+        } else {
+            "${project.siteCode}-$cleanSuffix".uppercase()
+        }
+        val pcas = pcaNumbersRaw.split(",", "\n", ";")
+            .map { it.trim().uppercase() }
+            .filter { it.isNotBlank() }
+            .distinct()
+        if (pcas.isEmpty()) {
+            _uiState.update { it.copy(errorMessage = "Add at least one PCA Number linked to this batch.") }
+            return
+        }
+        val pco = _uiState.value.workspace.users.firstOrNull { it.id == assignedPcoId }
+        val user = _uiState.value.currentUser!!
+        val batch = ProjectBatch(
+            id = "BATCH-${System.currentTimeMillis()}",
+            projectId = project.id,
+            siteCode = project.siteCode,
+            batchNumber = batchNumber,
+            pcaNumbers = pcas,
+            assignedPcoId = pco?.id.orEmpty(),
+            assignedPcoName = pco?.fullName.orEmpty(),
+            meralcoStartDate = "",
+            status = "ACTIVE",
+            createdBy = user.fullName,
+            createdAt = PhotoWatermarkEngine.nowFormatted()
+        )
+        mutateWorkspace("Batch $batchNumber added with ${pcas.size} PCA(s)") { ws ->
+            ws.copy(batches = ws.batches + batch)
+        }
+        _uiState.update { it.copy(selectedBatchId = batch.id) }
+    }
+
+    fun updateBatchPcasAndPco(batchId: String, pcaNumbersRaw: String, assignedPcoId: String) {
+        if (!requireModule(AppModule.PWG_PROJECTS)) return
+        val pcas = pcaNumbersRaw.split(",", "\n", ";")
+            .map { it.trim().uppercase() }
+            .filter { it.isNotBlank() }
+            .distinct()
+        val pco = _uiState.value.workspace.users.firstOrNull { it.id == assignedPcoId }
+        mutateWorkspace("Batch updated") { ws ->
+            ws.copy(
+                batches = ws.batches.map { b ->
+                    if (b.id == batchId) {
+                        b.copy(
+                            pcaNumbers = if (pcas.isNotEmpty()) pcas else b.pcaNumbers,
+                            assignedPcoId = pco?.id.orEmpty(),
+                            assignedPcoName = pco?.fullName.orEmpty()
+                        )
+                    } else b
+                },
+                poles = ws.poles.map { p ->
+                    if (p.batchId == batchId && pco != null) p.copy(assignedPcoId = pco.id) else p
+                }
+            )
+        }
+    }
+
+    fun addOrUpdatePole(
+        existingPoleId: String?,
+        projectId: String,
+        batchId: String,
+        pcaNumber: String,
+        poleNumber: String,
+        locationLotA: String,
+        locationLotB: String,
+        poleType: PoleType,
+        hasGuying: Boolean,
+        hasAlleyArm: Boolean,
+        hasTransformer: Boolean,
+        pickedImageUri: Uri?
+    ) {
+        if (!requireModule(AppModule.PWG_PROJECTS)) return
+        val cleanPoleNo = poleNumber.trim().uppercase()
+        val cleanPca = pcaNumber.trim().uppercase()
+        val cleanLotA = locationLotA.trim()
+        if (cleanPoleNo.isBlank() || cleanPca.isBlank() || cleanLotA.isBlank()) {
+            _uiState.update { it.copy(errorMessage = "PCA Number, Pole Number, and Block/Lot Location are required.") }
+            return
+        }
+        val batch = _uiState.value.workspace.batches.firstOrNull { it.id == batchId }
+        val user = _uiState.value.currentUser!!
+
+        viewModelScope.launch {
+            var localPath = ""
+            var driveId = ""
+            var driveUrl = ""
+
+            if (pickedImageUri != null) {
+                _uiState.update { it.copy(isUploadingPhoto = true) }
+                val copied = withContext(Dispatchers.IO) {
+                    PhotoWatermarkEngine.copyPickedImageToAppStorage(
+                        getApplication(),
+                        pickedImageUri,
+                        "PWG_REF_${cleanPoleNo}"
+                    )
+                }
+                if (copied != null) {
+                    localPath = copied.absolutePath
+                    val token = googleAccessToken
+                    if (!token.isNullOrBlank()) {
+                        val up = repository.uploadPhotoToGoogleDrive(token, _uiState.value.workspace.driveFolderId, copied)
+                        up.onSuccess { res ->
+                            driveId = res.driveFileId
+                            driveUrl = res.webViewLink
+                        }
+                    }
+                }
+                _uiState.update { it.copy(isUploadingPhoto = false) }
+            }
+
+            mutateWorkspace(if (existingPoleId == null) "Pole $cleanPoleNo added" else "Pole $cleanPoleNo updated") { ws ->
+                val updatedPoles = if (existingPoleId == null) {
+                    ws.poles + PoleSpec(
+                        id = "POLE-${System.currentTimeMillis()}",
+                        projectId = projectId,
+                        batchId = batchId,
+                        pcaNumber = cleanPca,
+                        poleNumber = cleanPoleNo,
+                        locationLotA = cleanLotA,
+                        locationLotB = locationLotB.trim(),
+                        poleType = poleType,
+                        hasGuying = hasGuying,
+                        hasAlleyArm = hasAlleyArm,
+                        hasTransformer = hasTransformer,
+                        refImageDriveId = driveId,
+                        refImageUrl = driveUrl,
+                        refImageLocalPath = localPath,
+                        assignedPcoId = batch?.assignedPcoId.orEmpty(),
+                        overallStatus = "PENDING",
+                        createdBy = user.fullName,
+                        createdAt = PhotoWatermarkEngine.nowFormatted()
+                    )
+                } else {
+                    ws.poles.map { existing ->
+                        if (existing.id == existingPoleId) {
+                            existing.copy(
+                                pcaNumber = cleanPca,
+                                poleNumber = cleanPoleNo,
+                                locationLotA = cleanLotA,
+                                locationLotB = locationLotB.trim(),
+                                poleType = poleType,
+                                hasGuying = hasGuying,
+                                hasAlleyArm = hasAlleyArm,
+                                hasTransformer = hasTransformer,
+                                refImageDriveId = driveId.ifBlank { existing.refImageDriveId },
+                                refImageUrl = driveUrl.ifBlank { existing.refImageUrl },
+                                refImageLocalPath = localPath.ifBlank { existing.refImageLocalPath }
+                            )
+                        } else existing
+                    }
+                }
+                ws.copy(poles = updatedPoles)
+            }
+        }
+    }
+
+    fun importBulkPolesCsv(batchId: String, csvText: String) {
+        if (!requireModule(AppModule.PWG_PROJECTS)) return
+        val batch = _uiState.value.workspace.batches.firstOrNull { it.id == batchId }
+        if (batch == null) {
+            _uiState.update { it.copy(errorMessage = "Select a Batch to import poles into.") }
+            return
+        }
+        val user = _uiState.value.currentUser!!
+        val parsed = GoogleSheetsMapper.parseBulkPolesCsv(
+            rawText = csvText,
+            projectId = batch.projectId,
+            batchId = batch.id,
+            defaultPca = batch.pcaNumbers.firstOrNull().orEmpty(),
+            assignedPcoId = batch.assignedPcoId,
+            createdBy = user.fullName,
+            timestamp = PhotoWatermarkEngine.nowFormatted()
+        )
+        if (parsed.isEmpty()) {
+            _uiState.update { it.copy(errorMessage = "No valid pole rows found. Format: PCA, PoleNo, Block/Lot A, Block/Lot B, Type, Guying(Y/N), AlleyArm(Y/N), Transformer(Y/N)") }
+            return
+        }
+        val newPcas = parsed.map { it.pcaNumber }.filter { it.isNotBlank() }
+        mutateWorkspace("Imported ${parsed.size} poles into ${batch.batchNumber}") { ws ->
+            ws.copy(
+                batches = ws.batches.map { b ->
+                    if (b.id == batch.id) b.copy(pcaNumbers = (b.pcaNumbers + newPcas).distinct()) else b
+                },
+                poles = ws.poles + parsed
+            )
+        }
+    }
+
+    // ==================== PCO INSPECTOR: MERALCO START DATE & PROGRESS UPDATES ====================
+
+    fun tagMeralcoStartDate(batchId: String, dateString: String) {
+        if (!requireModule(AppModule.PCO_FIELD_UPDATES)) return
+        val cleanDate = dateString.trim()
+        if (cleanDate.isBlank()) {
+            _uiState.update { it.copy(errorMessage = "Enter Meralco start date (YYYY-MM-DD).") }
+            return
+        }
+        mutateWorkspace("Meralco start date tagged: $cleanDate") { ws ->
+            ws.copy(
+                batches = ws.batches.map { b ->
+                    if (b.id == batchId) b.copy(meralcoStartDate = cleanDate, status = "ONGOING") else b
+                }
+            )
+        }
+    }
+
+    fun submitFieldUpdateWithPhoto(
+        pole: PoleSpec,
+        batch: ProjectBatch?,
+        category: WorkCategory,
+        status: WorkStatus,
+        notes: String,
+        capturedPhotoUri: Uri?
+    ) {
+        if (!requireModule(AppModule.PCO_FIELD_UPDATES)) return
+        val user = _uiState.value.currentUser!!
+        if (capturedPhotoUri != null && !user.hasModule(AppModule.CAMERA_DRIVE_UPLOAD)) {
+            _uiState.update { it.copy(errorMessage = "Camera & Drive Upload module is disabled for your account.") }
+            return
+        }
+        viewModelScope.launch {
+            var localPath = ""
+            var driveId = ""
+            var driveUrl = ""
+            var uploadNote = ""
+
+            if (capturedPhotoUri != null) {
+                _uiState.update { it.copy(isUploadingPhoto = true) }
+                val stampedFile = withContext(Dispatchers.IO) {
+                    PhotoWatermarkEngine.createWatermarkedPhoto(
+                        context = getApplication(),
+                        sourceUri = capturedPhotoUri,
+                        details = WatermarkDetails(
+                            poleNumber = pole.poleNumber,
+                            siteCode = batch?.siteCode ?: "SITE",
+                            batchNumber = batch?.batchNumber ?: "BATCH",
+                            pcaNumber = pole.pcaNumber,
+                            locationLabel = pole.locationSummary,
+                            tagTitle = category.label,
+                            statusLabel = status.label,
+                            inspectorName = user.fullName
+                        )
+                    )
+                }
+                if (stampedFile != null) {
+                    localPath = stampedFile.absolutePath
+                    val token = googleAccessToken
+                    if (!token.isNullOrBlank()) {
+                        val up = repository.uploadPhotoToGoogleDrive(token, _uiState.value.workspace.driveFolderId, stampedFile)
+                        up.onSuccess { res ->
+                            driveId = res.driveFileId
+                            driveUrl = res.webViewLink
+                            uploadNote = " • Watermarked photo uploaded to Drive"
+                        }.onFailure { err ->
+                            uploadNote = " • Photo saved locally (Drive upload failed: ${err.localizedMessage})"
+                        }
+                    } else {
+                        uploadNote = " • Watermarked photo saved locally (Connect Google to upload to Drive)"
+                    }
+                }
+                _uiState.update { it.copy(isUploadingPhoto = false) }
+            }
+
+            val updateEntry = FieldUpdate(
+                id = "UPD-${System.currentTimeMillis()}",
+                poleId = pole.id,
+                poleNumber = pole.poleNumber,
+                batchId = pole.batchId,
+                category = category,
+                status = status,
+                notes = notes.trim(),
+                photoDriveId = driveId,
+                photoUrl = driveUrl,
+                photoLocalPath = localPath,
+                updatedBy = user.fullName,
+                updatedByRole = user.role.shortLabel,
+                timestamp = PhotoWatermarkEngine.nowFormatted()
+            )
+
+            mutateWorkspace("${category.shortLabel} marked ${status.label}$uploadNote") { ws ->
+                val allUpdates = ws.fieldUpdates + updateEntry
+                val poleUpdates = allUpdates.filter { it.poleId == pole.id }
+                val latestByCat = WorkCategory.entries.associateWith { cat ->
+                    poleUpdates.lastOrNull { it.category == cat }?.status ?: WorkStatus.NOT_STARTED
+                }
+                val computedOverall = when {
+                    latestByCat.values.all { it == WorkStatus.DONE } -> "DONE"
+                    latestByCat.values.any { it == WorkStatus.ONGOING || it == WorkStatus.DONE } -> "ONGOING"
+                    else -> "PENDING"
+                }
+                ws.copy(
+                    fieldUpdates = allUpdates,
+                    poles = ws.poles.map { p -> if (p.id == pole.id) p.copy(overallStatus = computedOverall) else p }
+                )
+            }
+        }
+    }
+
+    // ==================== ISSUE MONITORING & PWG RESOLUTION ====================
+
+    fun reportPoleIssue(
+        pole: PoleSpec,
+        batch: ProjectBatch?,
+        category: WorkCategory,
+        severity: IssueSeverity,
+        title: String,
+        description: String,
+        capturedPhotoUri: Uri?
+    ) {
+        if (!requireModule(AppModule.ISSUE_MONITORING)) return
+        val cleanTitle = title.trim()
+        if (cleanTitle.isBlank()) {
+            _uiState.update { it.copy(errorMessage = "Enter a brief issue title.") }
+            return
+        }
+        val user = _uiState.value.currentUser!!
+        viewModelScope.launch {
+            var localPath = ""
+            var driveId = ""
+            var driveUrl = ""
+
+            if (capturedPhotoUri != null) {
+                _uiState.update { it.copy(isUploadingPhoto = true) }
+                val stamped = withContext(Dispatchers.IO) {
+                    PhotoWatermarkEngine.createWatermarkedPhoto(
+                        context = getApplication(),
+                        sourceUri = capturedPhotoUri,
+                        details = WatermarkDetails(
+                            poleNumber = pole.poleNumber,
+                            siteCode = batch?.siteCode ?: "SITE",
+                            batchNumber = batch?.batchNumber ?: "BATCH",
+                            pcaNumber = pole.pcaNumber,
+                            locationLabel = pole.locationSummary,
+                            tagTitle = "ISSUE: ${category.shortLabel}",
+                            statusLabel = severity.label,
+                            inspectorName = user.fullName
+                        )
+                    )
+                }
+                if (stamped != null) {
+                    localPath = stamped.absolutePath
+                    googleAccessToken?.takeIf { it.isNotBlank() }?.let { token ->
+                        repository.uploadPhotoToGoogleDrive(token, _uiState.value.workspace.driveFolderId, stamped)
+                            .onSuccess { res ->
+                                driveId = res.driveFileId
+                                driveUrl = res.webViewLink
+                            }
+                    }
+                }
+                _uiState.update { it.copy(isUploadingPhoto = false) }
+            }
+
+            val issue = PoleIssue(
+                id = "ISS-${System.currentTimeMillis()}",
+                poleId = pole.id,
+                poleNumber = pole.poleNumber,
+                batchId = pole.batchId,
+                siteCode = batch?.siteCode.orEmpty(),
+                category = category,
+                severity = severity,
+                title = cleanTitle,
+                description = description.trim(),
+                status = IssueStatus.OPEN,
+                photoDriveId = driveId,
+                photoUrl = driveUrl,
+                photoLocalPath = localPath,
+                reportedBy = user.fullName,
+                reportedAt = PhotoWatermarkEngine.nowFormatted()
+            )
+            mutateWorkspace("Issue logged for Pole ${pole.poleNumber}") { ws ->
+                ws.copy(issues = listOf(issue) + ws.issues)
+            }
+        }
+    }
+
+    fun updateIssueStatus(issueId: String, newStatus: IssueStatus, resolutionNotes: String) {
+        if (!requireModule(AppModule.ISSUE_MONITORING)) return
+        val user = _uiState.value.currentUser!!
+        val now = PhotoWatermarkEngine.nowFormatted()
+        mutateWorkspace("Issue marked ${newStatus.label}") { ws ->
+            ws.copy(
+                issues = ws.issues.map { item ->
+                    if (item.id == issueId) {
+                        item.copy(
+                            status = newStatus,
+                            resolutionNotes = resolutionNotes.trim().ifBlank { item.resolutionNotes },
+                            resolvedBy = if (newStatus == IssueStatus.RESOLVED) user.fullName else item.resolvedBy,
+                            resolvedAt = if (newStatus == IssueStatus.RESOLVED) now else item.resolvedAt
+                        )
+                    } else item
+                }
+            )
+        }
+    }
+
+    // ==================== FINAL POLE INSPECTION REPORT (REV: 2022Jan25) ====================
+
+    fun saveFinalInspection(
+        pole: PoleSpec,
+        batch: ProjectBatch?,
+        unitConstructedA: String,
+        unitConstructedB: String,
+        platePoleNumber: String,
+        isCenterBetweenLots: CheckMark,
+        isOutsidePropertyLine: CheckMark,
+        isVertical: CheckMark,
+        isAnchorRodCentered: CheckMark,
+        isAlleyArmParallel: CheckMark,
+        poleErectionDate: String,
+        dateInspected: String,
+        remarks: String,
+        capturedPhotoUri: Uri?
+    ) {
+        if (!requireModule(AppModule.FINAL_INSPECTION)) return
+        val user = _uiState.value.currentUser!!
+
+        viewModelScope.launch {
+            val existing = _uiState.value.workspace.finalInspections.firstOrNull { it.poleId == pole.id }
+            var localPath = existing?.photoLocalPath.orEmpty()
+            var driveId = existing?.photoDriveId.orEmpty()
+            var driveUrl = existing?.photoUrl.orEmpty()
+
+            if (capturedPhotoUri != null) {
+                _uiState.update { it.copy(isUploadingPhoto = true) }
+                val stamped = withContext(Dispatchers.IO) {
+                    PhotoWatermarkEngine.createWatermarkedPhoto(
+                        context = getApplication(),
+                        sourceUri = capturedPhotoUri,
+                        details = WatermarkDetails(
+                            poleNumber = platePoleNumber.ifBlank { pole.poleNumber },
+                            siteCode = batch?.siteCode ?: "SITE",
+                            batchNumber = batch?.batchNumber ?: "BATCH",
+                            pcaNumber = pole.pcaNumber,
+                            locationLabel = pole.locationSummary,
+                            tagTitle = "FINAL PASS REPORT",
+                            statusLabel = "INSPECTED",
+                            inspectorName = user.fullName
+                        )
+                    )
+                }
+                if (stamped != null) {
+                    localPath = stamped.absolutePath
+                    googleAccessToken?.takeIf { it.isNotBlank() }?.let { token ->
+                        repository.uploadPhotoToGoogleDrive(token, _uiState.value.workspace.driveFolderId, stamped)
+                            .onSuccess { res ->
+                                driveId = res.driveFileId
+                                driveUrl = res.webViewLink
+                            }
+                    }
+                }
+                _uiState.update { it.copy(isUploadingPhoto = false) }
+            }
+
+            val record = FinalInspectionRecord(
+                id = existing?.id ?: "FIN-${System.currentTimeMillis()}",
+                poleId = pole.id,
+                poleNumber = pole.poleNumber,
+                batchId = pole.batchId,
+                siteCode = batch?.siteCode.orEmpty(),
+                pcaNumber = pole.pcaNumber,
+                locationLotA = pole.locationLotA,
+                locationLotB = pole.locationLotB,
+                unitConstructedA = unitConstructedA.trim(),
+                unitConstructedB = unitConstructedB.trim(),
+                platePoleNumber = platePoleNumber.trim().ifBlank { pole.poleNumber },
+                isCenterBetweenLots = isCenterBetweenLots,
+                isOutsidePropertyLine = isOutsidePropertyLine,
+                isVertical = isVertical,
+                isAnchorRodCentered = isAnchorRodCentered,
+                isAlleyArmParallel = isAlleyArmParallel,
+                poleErectionDate = poleErectionDate.trim(),
+                dateInspected = dateInspected.trim().ifBlank { PhotoWatermarkEngine.todayDateFormatted() },
+                remarks = remarks.trim(),
+                photoDriveId = driveId,
+                photoUrl = driveUrl,
+                photoLocalPath = localPath,
+                inspectedBy = user.fullName,
+                updatedAt = PhotoWatermarkEngine.nowFormatted()
+            )
+
+            mutateWorkspace("Final inspection saved for Pole ${pole.poleNumber}") { ws ->
+                val filtered = ws.finalInspections.filterNot { it.poleId == pole.id }
+                val nextStatus = if (record.isComplete && !record.hasDefects) "VERIFIED" else if (record.hasDefects) "DEFECT_FLAGGED" else pole.overallStatus
+                ws.copy(
+                    finalInspections = filtered + record,
+                    poles = ws.poles.map { p -> if (p.id == pole.id) p.copy(overallStatus = nextStatus) else p }
+                )
+            }
+        }
+    }
+
+    fun exportBatchInspectionCsv(batchId: String?): Pair<Uri, File>? {
+        val ws = _uiState.value.workspace
+        val batch = ws.batches.firstOrNull { it.id == batchId }
+        val project = batch?.let { b -> ws.projects.firstOrNull { it.id == b.projectId } }
+        val polesForBatch = ws.poles.filter { batchId == null || it.batchId == batchId }
+        val records = polesForBatch.map { pole ->
+            ws.finalInspections.firstOrNull { it.poleId == pole.id } ?: FinalInspectionRecord(
+                id = "",
+                poleId = pole.id,
+                poleNumber = pole.poleNumber,
+                batchId = pole.batchId,
+                siteCode = batch?.siteCode.orEmpty(),
+                pcaNumber = pole.pcaNumber,
+                locationLotA = pole.locationLotA,
+                locationLotB = pole.locationLotB,
+                platePoleNumber = pole.poleNumber
+            )
+        }
+        return PhotoWatermarkEngine.exportFinalInspectionReportCsv(getApplication(), project, batch, records)
+    }
+
+    // ==================== ACCOUNT MANAGEMENT & MODULAR ACCESS ====================
+
+    fun createUserAccount(
+        fullName: String,
+        username: String,
+        email: String,
+        password: String,
+        role: AppRole,
+        enabledModules: Set<AppModule>
+    ) {
+        if (!requireModule(AppModule.ACCOUNT_MANAGEMENT)) return
+        val cleanName = fullName.trim()
+        val cleanUser = username.trim().lowercase()
+        val cleanEmail = email.trim().lowercase()
+        if (cleanName.isBlank() || cleanUser.length < 3 || password.length < 6) {
+            _uiState.update { it.copy(errorMessage = "Provide full name, username (3+ chars), and password (6+ chars).") }
+            return
+        }
+        if (_uiState.value.workspace.users.any { it.username.equals(cleanUser, ignoreCase = true) }) {
+            _uiState.update { it.copy(errorMessage = "Username '$cleanUser' already exists.") }
+            return
+        }
+        viewModelScope.launch {
+            val (salt, hash) = withContext(Dispatchers.Default) {
+                PasswordHasher.hashPassword(password.toCharArray())
+            }
+            val newUser = UserAccount(
+                id = "USR-${System.currentTimeMillis()}",
+                username = cleanUser,
+                email = cleanEmail,
+                fullName = cleanName,
+                role = role,
+                passwordSalt = salt,
+                passwordHash = hash,
+                active = true,
+                enabledModules = enabledModules.toList(),
+                createdAt = PhotoWatermarkEngine.nowFormatted()
+            )
+            mutateWorkspace("Account created for $cleanName (${role.shortLabel})") { ws ->
+                ws.copy(users = ws.users + newUser)
+            }
+        }
+    }
+
+    fun updateUserAccess(
+        userId: String,
+        role: AppRole,
+        active: Boolean,
+        enabledModules: Set<AppModule>
+    ) {
+        if (!requireModule(AppModule.ACCOUNT_MANAGEMENT)) return
+        val current = _uiState.value.currentUser
+        if (current?.id == userId && !active) {
+            _uiState.update { it.copy(errorMessage = "You cannot deactivate your own active Admin session.") }
+            return
+        }
+        mutateWorkspace("Updated access level & module permissions") { ws ->
+            ws.copy(
+                users = ws.users.map { u ->
+                    if (u.id == userId) {
+                        u.copy(role = role, active = active, enabledModules = enabledModules.toList())
+                    } else u
+                }
+            )
+        }
+    }
+
+    fun resetUserPassword(userId: String, newPassword: String) {
+        if (!requireModule(AppModule.ACCOUNT_MANAGEMENT)) return
+        if (newPassword.length < 6) {
+            _uiState.update { it.copy(errorMessage = "New password must be at least 6 characters.") }
+            return
+        }
+        viewModelScope.launch {
+            val (salt, hash) = withContext(Dispatchers.Default) {
+                PasswordHasher.hashPassword(newPassword.toCharArray())
+            }
+            mutateWorkspace("Password updated securely") { ws ->
+                ws.copy(
+                    users = ws.users.map { u ->
+                        if (u.id == userId) u.copy(passwordSalt = salt, passwordHash = hash) else u
+                    }
+                )
+            }
+        }
+    }
+
+    // ==================== INTERNAL HELPERS ====================
+
+    private fun requireModule(module: AppModule): Boolean {
+        val user = _uiState.value.currentUser
+        if (user == null || !user.hasModule(module)) {
+            _uiState.update { it.copy(errorMessage = "Permission required: ${module.label}") }
+            return false
+        }
+        return true
+    }
+
+    private fun mutateWorkspace(
+        successMessage: String,
+        transform: (WorkspaceData) -> WorkspaceData
+    ) {
+        viewModelScope.launch {
+            val updated = transform(_uiState.value.workspace).copy(hasPendingSync = true)
+            repository.saveLocalWorkspace(updated)
+            val refreshedUser = _uiState.value.currentUser?.let { cur ->
+                updated.users.firstOrNull { it.id == cur.id } ?: cur
+            }
+            _uiState.update {
+                it.copy(
+                    workspace = updated,
+                    currentUser = refreshedUser,
+                    snackbarMessage = successMessage
+                )
+            }
+            autoSyncIfConnected(updated)
+        }
+    }
+
+    private fun autoSyncIfConnected(workspace: WorkspaceData) {
+        val token = googleAccessToken
+        if (token.isNullOrBlank()) return
+        viewModelScope.launch {
+            _uiState.update { it.copy(isSyncing = true) }
+            repository.pushAllToGoogleSheets(token, workspace)
+                .onSuccess { synced ->
+                    _uiState.update {
+                        it.copy(
+                            isSyncing = false,
+                            workspace = synced,
+                            syncStatusMessage = "Synced at ${synced.lastSyncedAt}"
+                        )
+                    }
+                }
+                .onFailure {
+                    _uiState.update { it.copy(isSyncing = false) }
+                }
+        }
+    }
+}

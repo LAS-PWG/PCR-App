@@ -1,0 +1,6 @@
+{
+  "name": "Pole Report",
+  "description": "Pole Correctness Report System backed by Google Sheets and Google Drive for PWG engineers and PCO site inspectors.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

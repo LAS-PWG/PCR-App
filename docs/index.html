@@ -1,0 +1,232 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Pole Correctness Report System — PWG &amp; Admin Web Portal</title>
+  <link rel="stylesheet" href="styles.css" />
+</head>
+<body>
+  <header>
+    <div class="brand">
+      <span class="badge mono">PCRS PORTAL</span>
+      <div>
+        <div class="brand-title">Pole Correctness Report System</div>
+        <div class="brand-sub">Power &amp; Water Group (PWG) &amp; Admin Portal • Hosted Free on GitHub Pages</div>
+      </div>
+    </div>
+    <div id="headerActions" class="header-actions">
+      <a id="apkDownloadTopBtn" class="btn btn-amber btn-sm hidden" target="_blank" rel="noopener noreferrer">Download Android APK</a>
+      <span id="headerUserLabel" class="user-label hidden"></span>
+      <button id="syncBtn" class="btn btn-sm hidden" onclick="refreshWorkspace()">Sync Sheet</button>
+      <button id="logoutBtn" class="btn btn-ghost btn-sm hidden" onclick="logout()">Sign Out</button>
+    </div>
+  </header>
+
+  <nav id="mainNav" class="hidden">
+    <button class="tab-btn active" data-tab="overview" onclick="switchTab('overview')">Overview</button>
+    <button class="tab-btn" data-tab="pwg" onclick="switchTab('pwg')">PWG Projects &amp; Poles</button>
+    <button class="tab-btn" data-tab="issues" onclick="switchTab('issues')">Issue Monitoring</button>
+    <button class="tab-btn" data-tab="report" onclick="switchTab('report')">Final Inspection Report</button>
+    <button class="tab-btn" data-tab="accounts" onclick="switchTab('accounts')">Admin Accounts &amp; Modules</button>
+    <button class="tab-btn" data-tab="downloads" onclick="switchTab('downloads')">Android App &amp; Updates</button>
+  </nav>
+
+  <main>
+    <!-- AUTH SECTION -->
+    <section id="authSection" class="auth-wrap">
+      <div class="card">
+        <h2 id="authTitle" class="section-title">PWG &amp; Admin Portal Sign In</h2>
+        <p id="authSubtitle" class="muted">
+          Connects live to your Google Sheet database and Google Drive photo vault via your Apps Script API.
+        </p>
+
+        <div id="setupFields" class="hidden">
+          <label for="setupFullName">Administrator Full Name</label>
+          <input id="setupFullName" type="text" placeholder="e.g. Engr. Luis Sarmiento" />
+          <label for="setupEmail">Work / Google Email</label>
+          <input id="setupEmail" type="email" placeholder="name@company.com" />
+        </div>
+
+        <label for="authUsername">Username or Email</label>
+        <input id="authUsername" type="text" placeholder="admin" />
+        <label for="authPassword">Password</label>
+        <input id="authPassword" type="password" placeholder="Enter password" />
+        <button id="authSubmitBtn" class="btn full" onclick="handleAuthSubmit()">Sign In</button>
+      </div>
+
+      <div class="card">
+        <h3 class="section-title">Android App (For PCO Field Inspectors &amp; PWG)</h3>
+        <p id="apkCardMeta" class="muted">Loading latest Android APK release from GitHub...</p>
+        <a id="apkCardDownloadBtn" class="btn btn-amber full hidden" target="_blank" rel="noopener noreferrer" style="text-align:center;text-decoration:none;display:block;">
+          Download Latest Android APK
+        </a>
+      </div>
+    </section>
+
+    <!-- OVERVIEW TAB -->
+    <section id="tab-overview" class="hidden">
+      <div class="grid-4" id="kpiGrid"></div>
+      <div class="card">
+        <div class="row-between">
+          <h3 class="section-title" style="margin:0;">Active Project Batches &amp; Meralco Day 1</h3>
+          <div class="row-gap">
+            <a id="openSheetLink" target="_blank" rel="noopener noreferrer" class="btn btn-outline btn-sm">Open Google Sheet</a>
+            <a id="openDriveLink" target="_blank" rel="noopener noreferrer" class="btn btn-outline btn-sm">Open Drive Folder</a>
+          </div>
+        </div>
+        <div class="table-wrap"><table id="overviewBatchTable"></table></div>
+      </div>
+    </section>
+
+    <!-- PWG PROJECTS & POLES TAB -->
+    <section id="tab-pwg" class="hidden">
+      <div class="grid-2">
+        <div class="card">
+          <h3 class="section-title">1. Create Project Site</h3>
+          <label>Site Code (e.g. PRS, TPT)</label>
+          <input id="siteCode" type="text" placeholder="PRS" />
+          <label>Project Site Name</label>
+          <input id="siteName" type="text" placeholder="Parkside Residences South" />
+          <label>Location / Municipality</label>
+          <input id="siteLocation" type="text" placeholder="Laguna" />
+          <button class="btn" onclick="submitAddSite()">Add Project Site</button>
+        </div>
+
+        <div class="card">
+          <h3 class="section-title">2. Create Batch &amp; Linked PCAs</h3>
+          <label>Project Site</label>
+          <select id="batchSiteSelect"></select>
+          <label>Batch Suffix (e.g. 1 or 1.1 &rarr; PRS-1)</label>
+          <input id="batchSuffix" type="text" placeholder="1" />
+          <label>Linked PCA Numbers (comma-separated)</label>
+          <input id="batchPcas" type="text" placeholder="PCA-2026-001, PCA-2026-002" />
+          <label>Assign PCO Site Inspector</label>
+          <select id="batchPcoSelect"></select>
+          <button class="btn" onclick="submitAddBatch()">Create Batch</button>
+        </div>
+      </div>
+
+      <div class="grid-2">
+        <div class="card">
+          <h3 class="section-title">3. Add Pole Spec &amp; Reference Image</h3>
+          <label>Batch</label>
+          <select id="poleBatchSelect"></select>
+          <label>PCA Number</label>
+          <input id="polePca" type="text" placeholder="PCA-2026-001" />
+          <label>Pole Number (as reflected in PCA)</label>
+          <input id="poleNumber" type="text" placeholder="P-01" />
+          <div class="row-gap">
+            <div style="flex:1;"><label>Block &amp; Lot A</label><input id="poleLotA" type="text" placeholder="B12 L04" /></div>
+            <div style="flex:1;"><label>Block &amp; Lot B (if between)</label><input id="poleLotB" type="text" placeholder="B12 L05" /></div>
+          </div>
+          <label>Pole Type</label>
+          <select id="poleType">
+            <option value="PRIMARY">Primary</option>
+            <option value="SECONDARY">Secondary</option>
+            <option value="STUB">Stub</option>
+          </select>
+          <div class="checkbox-row"><input id="poleGuying" type="checkbox" /><span>Support: With Guying</span></div>
+          <div class="checkbox-row"><input id="poleAlleyArm" type="checkbox" /><span>Accessory: With Alley Arm</span></div>
+          <div class="checkbox-row"><input id="poleTransformer" type="checkbox" /><span>Transformer: With Transformer</span></div>
+          <label>Upload Pole Image / Screenshot (saved directly to Google Drive)</label>
+          <input id="poleImageFile" type="file" accept="image/*" />
+          <button class="btn" onclick="submitSavePole()">Save Pole to GSheet &amp; Drive</button>
+        </div>
+
+        <div class="card">
+          <h3 class="section-title">Bulk Upload Poles (Excel / CSV Paste)</h3>
+          <p class="muted">
+            Columns: <span class="mono">PCA, PoleNo, LotA, LotB, Type(Primary/Secondary/Stub), Guying(Y/N), AlleyArm(Y/N), Transformer(Y/N)</span>
+          </p>
+          <label>Target Batch</label>
+          <select id="bulkBatchSelect"></select>
+          <label>Paste CSV or Tab-Separated Rows</label>
+          <textarea id="bulkCsvText" rows="7" placeholder="PCA-2026-001, P-01, B12 L04, B12 L05, Primary, Y, Y, N"></textarea>
+          <button class="btn btn-amber" onclick="submitBulkPoles()">Import Poles to GSheet</button>
+        </div>
+      </div>
+
+      <div class="card">
+        <h3 class="section-title">Registered Poles</h3>
+        <div class="table-wrap"><table id="polesTable"></table></div>
+      </div>
+    </section>
+
+    <!-- ISSUES TAB -->
+    <section id="tab-issues" class="hidden">
+      <div class="card">
+        <h3 class="section-title">PCO-Reported Field Issues (PWG Resolution Queue)</h3>
+        <div class="table-wrap"><table id="issuesTable"></table></div>
+      </div>
+    </section>
+
+    <!-- FINAL INSPECTION REPORT TAB -->
+    <section id="tab-report" class="hidden">
+      <div class="card">
+        <div class="row-between no-print" style="margin-bottom:14px;">
+          <div class="row-gap" style="align-items:center;">
+            <label style="margin:0;">Filter Batch:</label>
+            <select id="reportBatchFilter" style="width:220px;margin:0;" onchange="renderReportTable()"></select>
+          </div>
+          <button class="btn" onclick="window.print()">Print / Save PDF Report</button>
+        </div>
+        <div style="text-align:center;margin-bottom:10px;">
+          <h2 style="margin:0;">Pole Inspection Report</h2>
+          <div style="font-style:italic;font-size:12px;color:var(--muted);">Rev: 2022Jan25</div>
+        </div>
+        <p style="font-size:12px;font-style:italic;color:var(--muted);">
+          This certifies that the following poles were inspected on the indicated dates. All the poles with errors were reported to the Power Group at most a day after they were erected.
+        </p>
+        <div class="table-wrap"><table id="finalReportTable"></table></div>
+      </div>
+    </section>
+
+    <!-- ACCOUNTS TAB -->
+    <section id="tab-accounts" class="hidden">
+      <div class="grid-2">
+        <div class="card">
+          <h3 class="section-title">Create User Account (Android &amp; Web)</h3>
+          <label>Full Name (e.g. PCO 1 - Juan Cruz)</label>
+          <input id="accFullName" type="text" />
+          <label>Username</label>
+          <input id="accUsername" type="text" />
+          <label>Email</label>
+          <input id="accEmail" type="email" />
+          <label>Password (6+ chars)</label>
+          <input id="accPassword" type="password" />
+          <label>Access Level (Role)</label>
+          <select id="accRole" onchange="applyRoleDefaultModules()">
+            <option value="PWG_ENGINEER">PWG Engineer</option>
+            <option value="PCO_INSPECTOR">Pole Correction Officer (PCO)</option>
+            <option value="ADMIN">System Administrator</option>
+            <option value="VIEWER">Read-Only Viewer</option>
+          </select>
+          <label>Modular Feature Access</label>
+          <div id="accModuleChecks"></div>
+          <button class="btn" onclick="submitCreateAccount()">Create Account</button>
+        </div>
+
+        <div class="card">
+          <h3 class="section-title">Active Users &amp; Access Levels</h3>
+          <div class="table-wrap"><table id="accountsTable"></table></div>
+        </div>
+      </div>
+    </section>
+
+    <!-- ANDROID APK DOWNLOADS TAB -->
+    <section id="tab-downloads" class="hidden">
+      <div class="card">
+        <h3 class="section-title">Android App Distribution &amp; Version Info</h3>
+        <p id="downloadsMeta" class="muted">Checking latest release manifest...</p>
+        <a id="downloadsApkBtn" class="btn btn-amber hidden" target="_blank" rel="noopener noreferrer" style="text-decoration:none;display:inline-block;">
+          Download Latest APK
+        </a>
+      </div>
+    </section>
+  </main>
+
+  <div id="toast" class="toast hidden"></div>
+  <script src="app.js"></script>
+</body>
+</html>

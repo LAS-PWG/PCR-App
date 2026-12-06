@@ -1,0 +1,819 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <title>Pole Correctness Report System — PWG &amp; Admin Portal</title>
+  <style>
+    :root {
+      --cobalt: #0F3D5E;
+      --cobalt-dark: #08273E;
+      --cobalt-soft: #D3E7F7;
+      --amber: #D97706;
+      --amber-bright: #F59E0B;
+      --amber-soft: #FEF3C7;
+      --teal: #0D7C66;
+      --teal-soft: #D1FAE5;
+      --crimson: #C82333;
+      --crimson-soft: #FEE2E2;
+      --bg: #F4F7FA;
+      --surface: #FFFFFF;
+      --border: #D5E0EB;
+      --ink: #0F1D2C;
+      --muted: #475569;
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      font-family: 'Segoe UI', system-ui, -apple-system, sans-serif;
+      background: var(--bg);
+      color: var(--ink);
+    }
+    .mono { font-family: 'Consolas', 'Courier New', monospace; }
+    .hidden { display: none !important; }
+
+    /* Top Header */
+    header {
+      background: linear-gradient(120deg, var(--cobalt-dark), var(--cobalt));
+      color: #fff;
+      padding: 14px 24px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 16px;
+      flex-wrap: wrap;
+      box-shadow: 0 2px 10px rgba(8, 39, 62, 0.25);
+    }
+    .brand { display: flex; align-items: center; gap: 12px; }
+    .badge {
+      background: var(--amber-bright);
+      color: #0F1D2C;
+      font-weight: 700;
+      font-size: 11px;
+      padding: 4px 8px;
+      border-radius: 6px;
+      letter-spacing: 0.5px;
+    }
+    .header-actions { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+
+    /* Navigation Tabs */
+    nav {
+      background: var(--surface);
+      border-bottom: 1px solid var(--border);
+      padding: 0 24px;
+      display: flex;
+      gap: 6px;
+      overflow-x: auto;
+    }
+    .tab-btn {
+      background: transparent;
+      border: none;
+      border-bottom: 3px solid transparent;
+      padding: 14px 16px;
+      font-size: 14px;
+      font-weight: 600;
+      color: var(--muted);
+      cursor: pointer;
+      white-space: nowrap;
+    }
+    .tab-btn.active {
+      color: var(--cobalt);
+      border-bottom-color: var(--amber-bright);
+    }
+
+    main { max-width: 1240px; margin: 20px auto; padding: 0 20px 48px; }
+    .card {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 14px;
+      padding: 18px;
+      margin-bottom: 16px;
+      box-shadow: 0 1px 4px rgba(15, 29, 44, 0.04);
+    }
+    .grid-4 { display: grid; grid-template-columns: repeat(auto-fit, minmax(210px, 1fr)); gap: 12px; margin-bottom: 16px; }
+    .grid-2 { display: grid; grid-template-columns: repeat(auto-fit, minmax(320px, 1fr)); gap: 16px; }
+    .kpi-val { font-size: 28px; font-weight: 800; color: var(--cobalt); margin: 4px 0; }
+    .kpi-label { font-size: 12px; color: var(--muted); text-transform: uppercase; letter-spacing: 0.4px; }
+
+    /* Forms & Buttons */
+    label { display: block; font-size: 12px; font-weight: 600; color: var(--muted); margin-bottom: 4px; }
+    input[type="text"], input[type="email"], input[type="password"], select, textarea {
+      width: 100%;
+      padding: 10px 12px;
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      font-size: 14px;
+      margin-bottom: 10px;
+      background: #fff;
+      color: var(--ink);
+    }
+    .btn {
+      background: var(--cobalt);
+      color: #fff;
+      border: none;
+      padding: 10px 16px;
+      border-radius: 8px;
+      font-size: 14px;
+      font-weight: 600;
+      cursor: pointer;
+    }
+    .btn:hover { background: var(--cobalt-dark); }
+    .btn-amber { background: var(--amber); color: #fff; }
+    .btn-outline { background: transparent; color: var(--cobalt); border: 1px solid var(--cobalt); }
+    .btn-sm { padding: 6px 10px; font-size: 12px; }
+
+    /* Tables */
+    .table-wrap { overflow-x: auto; }
+    table { width: 100%; border-collapse: collapse; font-size: 13px; }
+    th, td { border-bottom: 1px solid var(--border); padding: 10px 8px; text-align: left; vertical-align: top; }
+    th { background: #F8FAFC; color: var(--cobalt); font-weight: 700; white-space: nowrap; }
+    .pill {
+      display: inline-block;
+      padding: 3px 8px;
+      border-radius: 99px;
+      font-size: 11px;
+      font-weight: 700;
+    }
+    .pill-open { background: var(--crimson-soft); color: var(--crimson); }
+    .pill-review { background: var(--amber-soft); color: var(--amber); }
+    .pill-done { background: var(--teal-soft); color: var(--teal); }
+    .pill-info { background: var(--cobalt-soft); color: var(--cobalt); }
+
+    .auth-box { max-width: 440px; margin: 48px auto; }
+    .toast {
+      position: fixed;
+      bottom: 20px;
+      right: 20px;
+      background: var(--cobalt-dark);
+      color: #fff;
+      padding: 12px 18px;
+      border-radius: 10px;
+      box-shadow: 0 6px 20px rgba(0, 0, 0, 0.25);
+      z-index: 99;
+      max-width: 380px;
+      font-size: 13px;
+    }
+    .toast.error { background: var(--crimson); }
+    .checkbox-row { display: flex; align-items: center; gap: 8px; margin-bottom: 8px; font-size: 13px; }
+    .checkbox-row input { width: auto; margin: 0; }
+    @media print {
+      header, nav, .no-print { display: none !important; }
+      body { background: #fff; }
+      .card { border: none; box-shadow: none; padding: 0; }
+    }
+  </style>
+</head>
+<body>
+  <header>
+    <div class="brand">
+      <span class="badge mono">PCRS WEB</span>
+      <div>
+        <div style="font-weight:800;font-size:17px;">Pole Correctness Report System</div>
+        <div style="font-size:12px;opacity:.85;">Power &amp; Water Group (PWG) &amp; System Administration Portal</div>
+      </div>
+    </div>
+    <div id="headerUserBar" class="header-actions hidden">
+      <span id="headerUserLabel" style="font-size:13px;"></span>
+      <button class="btn btn-amber btn-sm" onclick="refreshWorkspace()">Sync Sheet</button>
+      <button class="btn btn-sm" style="background:rgba(255,255,255,.18);" onclick="logout()">Sign Out</button>
+    </div>
+  </header>
+
+  <nav id="mainNav" class="hidden">
+    <button class="tab-btn active" data-tab="overview" onclick="switchTab('overview')">Overview</button>
+    <button class="tab-btn" data-tab="pwg" onclick="switchTab('pwg')">PWG Projects &amp; Poles</button>
+    <button class="tab-btn" data-tab="issues" onclick="switchTab('issues')">Issue Monitoring</button>
+    <button class="tab-btn" data-tab="report" onclick="switchTab('report')">Final Inspection Report</button>
+    <button class="tab-btn" data-tab="accounts" onclick="switchTab('accounts')">Admin Accounts &amp; Modules</button>
+  </nav>
+
+  <main>
+    <!-- AUTH SECTION -->
+    <section id="authSection" class="auth-box card">
+      <h2 id="authTitle" style="margin-top:0;color:var(--cobalt);">PWG &amp; Admin Portal Sign In</h2>
+      <p id="authSubtitle" style="font-size:13px;color:var(--muted);margin-top:-6px;">
+        Connected live to your Google Sheet database and Google Drive photo vault.
+      </p>
+
+      <div id="setupFields" class="hidden">
+        <label for="setupFullName">Administrator Full Name</label>
+        <input id="setupFullName" type="text" placeholder="e.g. Engr. Luis Sarmiento" />
+        <label for="setupEmail">Work / Google Email</label>
+        <input id="setupEmail" type="email" placeholder="name@company.com" />
+      </div>
+
+      <label for="authUsername">Username or Email</label>
+      <input id="authUsername" type="text" placeholder="admin" />
+      <label for="authPassword">Password</label>
+      <input id="authPassword" type="password" placeholder="Enter password" />
+      <button id="authSubmitBtn" class="btn" style="width:100%;" onclick="handleAuthSubmit()">Sign In</button>
+    </section>
+
+    <!-- OVERVIEW TAB -->
+    <section id="tab-overview" class="hidden">
+      <div class="grid-4" id="kpiGrid"></div>
+      <div class="card">
+        <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px;margin-bottom:10px;">
+          <h3 style="margin:0;color:var(--cobalt);">Active Project Batches &amp; Meralco First Day</h3>
+          <div style="display:flex;gap:8px;">
+            <a id="openSheetLink" target="_blank" rel="noopener noreferrer" class="btn btn-outline btn-sm" style="text-decoration:none;">Open Google Sheet</a>
+            <a id="openDriveLink" target="_blank" rel="noopener noreferrer" class="btn btn-outline btn-sm" style="text-decoration:none;">Open Drive Folder</a>
+          </div>
+        </div>
+        <div class="table-wrap"><table id="overviewBatchTable"></table></div>
+      </div>
+    </section>
+
+    <!-- PWG PROJECTS & POLES TAB -->
+    <section id="tab-pwg" class="hidden">
+      <div class="grid-2">
+        <div class="card">
+          <h3 style="margin-top:0;color:var(--cobalt);">1. Create Project Site</h3>
+          <label>Site Code (e.g. PRS, TPT)</label>
+          <input id="siteCode" type="text" placeholder="PRS" />
+          <label>Project Site Name</label>
+          <input id="siteName" type="text" placeholder="Parkside Residences South" />
+          <label>Location / Municipality</label>
+          <input id="siteLocation" type="text" placeholder="Laguna" />
+          <button class="btn" onclick="submitAddSite()">Add Project Site</button>
+        </div>
+
+        <div class="card">
+          <h3 style="margin-top:0;color:var(--cobalt);">2. Create Batch &amp; Linked PCAs</h3>
+          <label>Project Site</label>
+          <select id="batchSiteSelect"></select>
+          <label>Batch Suffix (e.g. 1 or 1.1 &rarr; PRS-1)</label>
+          <input id="batchSuffix" type="text" placeholder="1" />
+          <label>Linked PCA Numbers (comma-separated)</label>
+          <input id="batchPcas" type="text" placeholder="PCA-2026-001, PCA-2026-002" />
+          <label>Assign PCO Site Inspector</label>
+          <select id="batchPcoSelect"></select>
+          <button class="btn" onclick="submitAddBatch()">Create Batch</button>
+        </div>
+      </div>
+
+      <div class="grid-2">
+        <div class="card">
+          <h3 style="margin-top:0;color:var(--cobalt);">3. Add Pole Spec &amp; Reference Image</h3>
+          <label>Batch</label>
+          <select id="poleBatchSelect"></select>
+          <label>PCA Number</label>
+          <input id="polePca" type="text" placeholder="PCA-2026-001" />
+          <label>Pole Number (as reflected in PCA)</label>
+          <input id="poleNumber" type="text" placeholder="P-01" />
+          <div style="display:flex;gap:8px;">
+            <div style="flex:1;"><label>Block &amp; Lot A</label><input id="poleLotA" type="text" placeholder="B12 L04" /></div>
+            <div style="flex:1;"><label>Block &amp; Lot B (if between)</label><input id="poleLotB" type="text" placeholder="B12 L05" /></div>
+          </div>
+          <label>Pole Type</label>
+          <select id="poleType">
+            <option value="PRIMARY">Primary</option>
+            <option value="SECONDARY">Secondary</option>
+            <option value="STUB">Stub</option>
+          </select>
+          <div class="checkbox-row"><input id="poleGuying" type="checkbox" /><span>Support: With Guying</span></div>
+          <div class="checkbox-row"><input id="poleAlleyArm" type="checkbox" /><span>Accessory: With Alley Arm</span></div>
+          <div class="checkbox-row"><input id="poleTransformer" type="checkbox" /><span>Transformer: With Transformer</span></div>
+          <label>Upload Pole Image / Screenshot (saved directly to Google Drive)</label>
+          <input id="poleImageFile" type="file" accept="image/*" style="margin-bottom:12px;" />
+          <button class="btn" onclick="submitSavePole()">Save Pole to GSheet &amp; Drive</button>
+        </div>
+
+        <div class="card">
+          <h3 style="margin-top:0;color:var(--cobalt);">Bulk Upload Poles (Excel / CSV Paste)</h3>
+          <p style="font-size:12px;color:var(--muted);">
+            Columns: <span class="mono">PCA, PoleNo, LotA, LotB, Type(Primary/Secondary/Stub), Guying(Y/N), AlleyArm(Y/N), Transformer(Y/N)</span>
+          </p>
+          <label>Target Batch</label>
+          <select id="bulkBatchSelect"></select>
+          <label>Paste CSV or Tab-Separated Rows</label>
+          <textarea id="bulkCsvText" rows="7" placeholder="PCA-2026-001, P-01, B12 L04, B12 L05, Primary, Y, Y, N"></textarea>
+          <button class="btn btn-amber" onclick="submitBulkPoles()">Import Poles to GSheet</button>
+        </div>
+      </div>
+
+      <div class="card">
+        <h3 style="margin-top:0;color:var(--cobalt);">Registered Poles</h3>
+        <div class="table-wrap"><table id="polesTable"></table></div>
+      </div>
+    </section>
+
+    <!-- ISSUE MONITORING TAB -->
+    <section id="tab-issues" class="hidden">
+      <div class="card">
+        <h3 style="margin-top:0;color:var(--cobalt);">PCO-Reported Field Issues (PWG Engineering Action Queue)</h3>
+        <div class="table-wrap"><table id="issuesTable"></table></div>
+      </div>
+    </section>
+
+    <!-- FINAL INSPECTION REPORT TAB (REV 2022Jan25) -->
+    <section id="tab-report" class="hidden">
+      <div class="card">
+        <div class="no-print" style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:10px;margin-bottom:14px;">
+          <div style="display:flex;align-items:center;gap:10px;">
+            <label style="margin:0;">Filter Batch:</label>
+            <select id="reportBatchFilter" style="width:220px;margin:0;" onchange="renderReportTable()"></select>
+          </div>
+          <button class="btn" onclick="window.print()">Print / Save PDF Report</button>
+        </div>
+        <div style="text-align:center;margin-bottom:10px;">
+          <h2 style="margin:0;">Pole Inspection Report</h2>
+          <div style="font-style:italic;font-size:12px;color:var(--muted);">Rev: 2022Jan25</div>
+        </div>
+        <p style="font-size:12px;font-style:italic;color:var(--muted);">
+          This certifies that the following poles were inspected on the indicated dates. All the poles with errors were reported to the Power Group at most a day after they were erected.
+        </p>
+        <div class="table-wrap"><table id="finalReportTable"></table></div>
+      </div>
+    </section>
+
+    <!-- ADMIN ACCOUNTS & MODULAR ACCESS TAB -->
+    <section id="tab-accounts" class="hidden">
+      <div class="grid-2">
+        <div class="card">
+          <h3 style="margin-top:0;color:var(--cobalt);">Create User Account (Android &amp; Web)</h3>
+          <label>Full Name (e.g. PCO 1 - Juan Cruz)</label>
+          <input id="accFullName" type="text" />
+          <label>Username</label>
+          <input id="accUsername" type="text" />
+          <label>Email</label>
+          <input id="accEmail" type="email" />
+          <label>Password (6+ chars)</label>
+          <input id="accPassword" type="password" />
+          <label>Access Level (Role)</label>
+          <select id="accRole" onchange="applyRoleDefaultModules()">
+            <option value="PWG_ENGINEER">PWG Engineer</option>
+            <option value="PCO_INSPECTOR">Pole Correction Officer (PCO)</option>
+            <option value="ADMIN">System Administrator</option>
+            <option value="VIEWER">Read-Only Viewer</option>
+          </select>
+          <label>Modular Feature Access</label>
+          <div id="accModuleChecks"></div>
+          <button class="btn" onclick="submitCreateAccount()">Create Account</button>
+        </div>
+
+        <div class="card">
+          <h3 style="margin-top:0;color:var(--cobalt);">Active Users &amp; Access Levels</h3>
+          <div class="table-wrap"><table id="accountsTable"></table></div>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <div id="toast" class="toast hidden"></div>
+
+  <script>
+    const ALL_MODULES = [
+      { id: 'DASHBOARD', label: 'Command Overview' },
+      { id: 'PWG_PROJECTS', label: 'PWG Project & PCA Setup' },
+      { id: 'PCO_FIELD_UPDATES', label: 'PCO Field Inspection' },
+      { id: 'CAMERA_DRIVE_UPLOAD', label: 'Camera & Drive Upload' },
+      { id: 'ISSUE_MONITORING', label: 'Issue Monitoring' },
+      { id: 'FINAL_INSPECTION', label: 'Final Inspection Report' },
+      { id: 'ACCOUNT_MANAGEMENT', label: 'Admin Accounts & Access' }
+    ];
+
+    const ROLE_DEFAULTS = {
+      ADMIN: ALL_MODULES.map(m => m.id),
+      PWG_ENGINEER: ['DASHBOARD', 'PWG_PROJECTS', 'ISSUE_MONITORING', 'FINAL_INSPECTION'],
+      PCO_INSPECTOR: ['DASHBOARD', 'PCO_FIELD_UPDATES', 'CAMERA_DRIVE_UPLOAD', 'ISSUE_MONITORING', 'FINAL_INSPECTION'],
+      VIEWER: ['DASHBOARD', 'ISSUE_MONITORING', 'FINAL_INSPECTION']
+    };
+
+    let sessionToken = null;
+    let needsSetup = false;
+    let workspace = null;
+
+    function showToast(msg, isError) {
+      const el = document.getElementById('toast');
+      el.textContent = msg;
+      el.className = 'toast' + (isError ? ' error' : '');
+      clearTimeout(window._toastTimer);
+      window._toastTimer = setTimeout(() => el.classList.add('hidden'), 4200);
+    }
+
+    function el(tag, attrs, text) {
+      const node = document.createElement(tag);
+      if (attrs) {
+        Object.keys(attrs).forEach(k => {
+          if (k === 'className') node.className = attrs[k];
+          else if (k === 'onclick') node.onclick = attrs[k];
+          else node.setAttribute(k, attrs[k]);
+        });
+      }
+      if (text != null) node.textContent = String(text);
+      return node;
+    }
+
+    function safeLink(url, label) {
+      if (!url || (!url.startsWith('https://drive.google.com/') && !url.startsWith('https://docs.google.com/'))) {
+        return el('span', null, '—');
+      }
+      return el('a', { href: url, target: '_blank', rel: 'noopener noreferrer' }, label);
+    }
+
+    function init() {
+      buildModuleCheckboxes();
+      google.script.run
+        .withSuccessHandler(res => {
+          needsSetup = Boolean(res.needsSetup);
+          if (needsSetup) {
+            document.getElementById('authTitle').textContent = 'Initial Administrator Setup';
+            document.getElementById('authSubmitBtn').textContent = 'Create Admin Account';
+            document.getElementById('setupFields').classList.remove('hidden');
+          }
+        })
+        .withFailureHandler(err => showToast(err.message, true))
+        .apiGetBootstrapStatus();
+    }
+
+    function buildModuleCheckboxes() {
+      const wrap = document.getElementById('accModuleChecks');
+      wrap.textContent = '';
+      ALL_MODULES.forEach(m => {
+        const row = el('div', { className: 'checkbox-row' });
+        const cb = el('input', { type: 'checkbox', value: m.id, id: 'mod_' + m.id });
+        row.appendChild(cb);
+        row.appendChild(el('span', null, m.label));
+        wrap.appendChild(row);
+      });
+      applyRoleDefaultModules();
+    }
+
+    function applyRoleDefaultModules() {
+      const role = document.getElementById('accRole').value;
+      const defs = ROLE_DEFAULTS[role] || [];
+      ALL_MODULES.forEach(m => {
+        const cb = document.getElementById('mod_' + m.id);
+        if (cb) {
+          cb.checked = defs.includes(m.id);
+          cb.disabled = role === 'ADMIN';
+        }
+      });
+    }
+
+    function handleAuthSubmit() {
+      const username = document.getElementById('authUsername').value.trim();
+      const password = document.getElementById('authPassword').value;
+      if (needsSetup) {
+        const fullName = document.getElementById('setupFullName').value.trim();
+        const email = document.getElementById('setupEmail').value.trim();
+        google.script.run
+          .withSuccessHandler(onAuthenticated)
+          .withFailureHandler(err => showToast(err.message, true))
+          .apiCreateInitialAdmin(fullName, username, email, password);
+      } else {
+        google.script.run
+          .withSuccessHandler(onAuthenticated)
+          .withFailureHandler(err => showToast(err.message, true))
+          .apiLogin(username, password);
+      }
+    }
+
+    function onAuthenticated(res) {
+      sessionToken = res.token;
+      document.getElementById('authSection').classList.add('hidden');
+      document.getElementById('mainNav').classList.remove('hidden');
+      document.getElementById('headerUserBar').classList.remove('hidden');
+      document.getElementById('headerUserLabel').textContent = res.user.fullName + ' (' + res.user.role + ')';
+      showToast('Signed in as ' + res.user.fullName);
+      refreshWorkspace();
+      switchTab('overview');
+    }
+
+    function logout() {
+      sessionToken = null;
+      workspace = null;
+      document.getElementById('authSection').classList.remove('hidden');
+      document.getElementById('mainNav').classList.add('hidden');
+      document.getElementById('headerUserBar').classList.add('hidden');
+      ['overview', 'pwg', 'issues', 'report', 'accounts'].forEach(t => {
+        document.getElementById('tab-' + t).classList.add('hidden');
+      });
+      document.getElementById('authPassword').value = '';
+    }
+
+    function switchTab(tab) {
+      ['overview', 'pwg', 'issues', 'report', 'accounts'].forEach(t => {
+        document.getElementById('tab-' + t).classList.toggle('hidden', t !== tab);
+      });
+      document.querySelectorAll('.tab-btn').forEach(btn => {
+        btn.classList.toggle('active', btn.getAttribute('data-tab') === tab);
+      });
+    }
+
+    function refreshWorkspace() {
+      if (!sessionToken) return;
+      google.script.run
+        .withSuccessHandler(data => {
+          workspace = data;
+          renderAll();
+          showToast('Synced live with Google Sheets');
+        })
+        .withFailureHandler(err => showToast(err.message, true))
+        .apiGetWorkspace(sessionToken);
+    }
+
+    function renderAll() {
+      if (!workspace) return;
+      const u = workspace.currentUser;
+      const hasMod = m => u.role === 'ADMIN' || (u.modules || []).includes(m);
+      document.querySelector('[data-tab="pwg"]').classList.toggle('hidden', !hasMod('PWG_PROJECTS'));
+      document.querySelector('[data-tab="accounts"]').classList.toggle('hidden', !hasMod('ACCOUNT_MANAGEMENT'));
+
+      document.getElementById('openSheetLink').href = 'https://docs.google.com/spreadsheets/d/' + workspace.spreadsheetId + '/edit';
+      document.getElementById('openDriveLink').href = 'https://drive.google.com/drive/folders/' + workspace.driveFolderId;
+
+      renderKpis();
+      renderOverviewBatches();
+      populateSelects();
+      renderPolesTable();
+      renderIssuesTable();
+      renderReportTable();
+      renderAccountsTable();
+    }
+
+    function renderKpis() {
+      const grid = document.getElementById('kpiGrid');
+      grid.textContent = '';
+      const openIssues = workspace.issues.filter(i => i.status !== 'RESOLVED').length;
+      const finalDone = workspace.finalInspections.filter(f => f.dateInspected).length;
+      const items = [
+        ['Project Sites', workspace.projects.length, workspace.batches.length + ' active batches'],
+        ['Registered Poles', workspace.poles.length, workspace.fieldUpdates.length + ' PCO updates'],
+        ['Open Field Issues', openIssues, workspace.issues.length + ' total reported'],
+        ['Final Inspections', finalDone, 'Rev: 2022Jan25']
+      ];
+      items.forEach(([label, val, sub]) => {
+        const card = el('div', { className: 'card', style: 'margin-bottom:0;' });
+        card.appendChild(el('div', { className: 'kpi-label' }, label));
+        card.appendChild(el('div', { className: 'kpi-val mono' }, val));
+        card.appendChild(el('div', { style: 'font-size:12px;color:var(--muted);' }, sub));
+        grid.appendChild(card);
+      });
+    }
+
+    function renderOverviewBatches() {
+      const tbl = document.getElementById('overviewBatchTable');
+      tbl.textContent = '';
+      const head = el('tr');
+      ['Batch No', 'Site', 'Linked PCAs', 'Assigned PCO', 'Meralco Day 1', 'Poles'].forEach(h => head.appendChild(el('th', null, h)));
+      tbl.appendChild(head);
+      workspace.batches.forEach(b => {
+        const tr = el('tr');
+        const count = workspace.poles.filter(p => p.batchId === b.id).length;
+        tr.appendChild(el('td', { className: 'mono' }, b.batchNumber));
+        tr.appendChild(el('td', null, b.siteCode));
+        tr.appendChild(el('td', null, (b.pcaNumbers || []).join(', ')));
+        tr.appendChild(el('td', null, b.assignedPcoName || 'Unassigned'));
+        tr.appendChild(el('td', null, b.meralcoStartDate || 'Untagged'));
+        tr.appendChild(el('td', { className: 'mono' }, count));
+        tbl.appendChild(tr);
+      });
+    }
+
+    function populateSelects() {
+      const fill = (id, items, labelFn) => {
+        const sel = document.getElementById(id);
+        const prev = sel.value;
+        sel.textContent = '';
+        items.forEach(item => {
+          sel.appendChild(el('option', { value: item.id }, labelFn(item)));
+        });
+        if (prev && items.some(i => i.id === prev)) sel.value = prev;
+      };
+      fill('batchSiteSelect', workspace.projects, p => p.siteCode + ' — ' + p.siteName);
+      fill('batchPcoSelect', [{ id: '', fullName: 'Unassigned' }].concat(workspace.users.filter(u => u.active)), u => u.fullName);
+      fill('poleBatchSelect', workspace.batches, b => b.batchNumber + ' (' + b.siteCode + ')');
+      fill('bulkBatchSelect', workspace.batches, b => b.batchNumber + ' (' + b.siteCode + ')');
+      fill('reportBatchFilter', [{ id: '', batchNumber: 'All Batches', siteCode: '' }].concat(workspace.batches), b => b.batchNumber);
+    }
+
+    function renderPolesTable() {
+      const tbl = document.getElementById('polesTable');
+      tbl.textContent = '';
+      const head = el('tr');
+      ['Pole No', 'PCA', 'Location (B/L)', 'Type', 'Guying / Alley / Xfmr', 'Status', 'Ref Photo'].forEach(h => head.appendChild(el('th', null, h)));
+      tbl.appendChild(head);
+      workspace.poles.forEach(p => {
+        const tr = el('tr');
+        tr.appendChild(el('td', { className: 'mono' }, p.poleNumber));
+        tr.appendChild(el('td', { className: 'mono' }, p.pcaNumber));
+        tr.appendChild(el('td', null, p.locationLotB ? (p.locationLotA + ' / ' + p.locationLotB) : p.locationLotA));
+        tr.appendChild(el('td', null, p.poleType));
+        tr.appendChild(el('td', null, (p.hasGuying === 'true' ? 'Guying' : 'No Guy') + ' • ' + (p.hasAlleyArm === 'true' ? 'Alley' : 'No Alley') + ' • ' + (p.hasTransformer === 'true' ? 'Xfmr' : 'No Xfmr')));
+        tr.appendChild(el('td', null, p.overallStatus));
+        const tdLink = el('td');
+        tdLink.appendChild(safeLink(p.refImageUrl, 'View Drive'));
+        tr.appendChild(tdLink);
+        tbl.appendChild(tr);
+      });
+    }
+
+    function renderIssuesTable() {
+      const tbl = document.getElementById('issuesTable');
+      tbl.textContent = '';
+      const head = el('tr');
+      ['Pole', 'Severity', 'Issue & Description', 'Status', 'Photo', 'PWG Resolution Action'].forEach(h => head.appendChild(el('th', null, h)));
+      tbl.appendChild(head);
+      workspace.issues.forEach(i => {
+        const tr = el('tr');
+        tr.appendChild(el('td', { className: 'mono' }, i.poleNumber));
+        tr.appendChild(el('td', null, i.severity));
+        const descTd = el('td');
+        descTd.appendChild(el('div', { style: 'font-weight:700;' }, i.title));
+        descTd.appendChild(el('div', { style: 'font-size:12px;color:var(--muted);' }, i.description + ' (By ' + i.reportedBy + ', ' + i.reportedAt + ')'));
+        if (i.resolutionNotes) descTd.appendChild(el('div', { style: 'font-size:12px;color:var(--teal);margin-top:4px;' }, 'Resolution: ' + i.resolutionNotes));
+        tr.appendChild(descTd);
+
+        const stTd = el('td');
+        const pillClass = i.status === 'RESOLVED' ? 'pill pill-done' : i.status === 'IN_REVIEW' ? 'pill pill-review' : 'pill pill-open';
+        stTd.appendChild(el('span', { className: pillClass }, i.status));
+        tr.appendChild(stTd);
+
+        const phTd = el('td');
+        phTd.appendChild(safeLink(i.photoUrl, 'Drive Photo'));
+        tr.appendChild(phTd);
+
+        const actTd = el('td');
+        if (i.status !== 'RESOLVED') {
+          const btn = el('button', { className: 'btn btn-sm', onclick: () => resolveIssuePrompt(i.id, i.poleNumber) }, 'Resolve');
+          actTd.appendChild(btn);
+        } else {
+          actTd.textContent = i.resolvedBy || 'Done';
+        }
+        tr.appendChild(actTd);
+        tbl.appendChild(tr);
+      });
+    }
+
+    function renderReportTable() {
+      const batchId = document.getElementById('reportBatchFilter').value;
+      const poles = workspace.poles.filter(p => !batchId || p.batchId === batchId);
+      const tbl = document.getElementById('finalReportTable');
+      tbl.textContent = '';
+      const head = el('tr');
+      ['No.', 'A-B/L', 'B-B/L', 'Unit A', 'Unit B', 'A: Plate No', 'B: Center', 'C: Outside', 'D: Vertical', 'E: Anchor', 'F: Alley', 'G: Erection', 'H: Inspected', 'Remarks', 'Photo'].forEach(h => head.appendChild(el('th', null, h)));
+      tbl.appendChild(head);
+
+      poles.forEach((p, idx) => {
+        const rec = workspace.finalInspections.find(f => f.poleId === p.id) || {};
+        const tr = el('tr');
+        [
+          idx + 1, p.locationLotA, p.locationLotB || '—',
+          rec.unitConstructedA || '', rec.unitConstructedB || '',
+          rec.platePoleNumber || p.poleNumber,
+          rec.isCenterBetweenLots || '', rec.isOutsidePropertyLine || '',
+          rec.isVertical || '', rec.isAnchorRodCentered || '', rec.isAlleyArmParallel || '',
+          rec.poleErectionDate || '', rec.dateInspected || '', rec.remarks || ''
+        ].forEach(val => tr.appendChild(el('td', null, val)));
+        const phTd = el('td');
+        phTd.appendChild(safeLink(rec.photoUrl, 'Drive'));
+        tr.appendChild(phTd);
+        tbl.appendChild(tr);
+      });
+    }
+
+    function renderAccountsTable() {
+      const tbl = document.getElementById('accountsTable');
+      tbl.textContent = '';
+      const head = el('tr');
+      ['Name', 'Username', 'Role', 'Status', 'Modules', 'Action'].forEach(h => head.appendChild(el('th', null, h)));
+      tbl.appendChild(head);
+      workspace.users.forEach(u => {
+        const tr = el('tr');
+        tr.appendChild(el('td', null, u.fullName));
+        tr.appendChild(el('td', { className: 'mono' }, u.username));
+        tr.appendChild(el('td', null, u.role));
+        tr.appendChild(el('td', null, u.active ? 'Active' : 'Disabled'));
+        tr.appendChild(el('td', { style: 'font-size:11px;' }, (u.modules || []).join(', ')));
+        const act = el('td');
+        act.appendChild(el('button', {
+          className: 'btn btn-outline btn-sm',
+          onclick: () => toggleAccountActive(u)
+        }, u.active ? 'Disable' : 'Enable'));
+        tr.appendChild(act);
+        tbl.appendChild(tr);
+      });
+    }
+
+    // ==================== FORM SUBMISSIONS ====================
+
+    function submitAddSite() {
+      google.script.run
+        .withSuccessHandler(() => { showToast('Project Site created'); refreshWorkspace(); })
+        .withFailureHandler(err => showToast(err.message, true))
+        .apiAddProjectSite(
+          sessionToken,
+          document.getElementById('siteCode').value,
+          document.getElementById('siteName').value,
+          document.getElementById('siteLocation').value
+        );
+    }
+
+    function submitAddBatch() {
+      google.script.run
+        .withSuccessHandler(() => { showToast('Batch created'); refreshWorkspace(); })
+        .withFailureHandler(err => showToast(err.message, true))
+        .apiAddBatch(
+          sessionToken,
+          document.getElementById('batchSiteSelect').value,
+          document.getElementById('batchSuffix').value,
+          document.getElementById('batchPcas').value,
+          document.getElementById('batchPcoSelect').value
+        );
+    }
+
+    function submitSavePole() {
+      const payload = {
+        batchId: document.getElementById('poleBatchSelect').value,
+        pcaNumber: document.getElementById('polePca').value,
+        poleNumber: document.getElementById('poleNumber').value,
+        locationLotA: document.getElementById('poleLotA').value,
+        locationLotB: document.getElementById('poleLotB').value,
+        poleType: document.getElementById('poleType').value,
+        hasGuying: document.getElementById('poleGuying').checked,
+        hasAlleyArm: document.getElementById('poleAlleyArm').checked,
+        hasTransformer: document.getElementById('poleTransformer').checked
+      };
+      const fileInput = document.getElementById('poleImageFile');
+      const send = (p) => {
+        google.script.run
+          .withSuccessHandler(() => {
+            showToast('Pole saved to Google Sheets & Drive');
+            document.getElementById('poleNumber').value = '';
+            document.getElementById('poleImageFile').value = '';
+            refreshWorkspace();
+          })
+          .withFailureHandler(err => showToast(err.message, true))
+          .apiSavePole(sessionToken, p);
+      };
+      if (fileInput.files && fileInput.files[0]) {
+        const file = fileInput.files[0];
+        const reader = new FileReader();
+        reader.onload = () => {
+          payload.imageBase64 = String(reader.result).split(',')[1];
+          payload.imageMimeType = file.type || 'image/jpeg';
+          send(payload);
+        };
+        reader.readAsDataURL(file);
+      } else {
+        send(payload);
+      }
+    }
+
+    function submitBulkPoles() {
+      google.script.run
+        .withSuccessHandler(res => {
+          showToast('Imported ' + res.importedCount + ' poles');
+          document.getElementById('bulkCsvText').value = '';
+          refreshWorkspace();
+        })
+        .withFailureHandler(err => showToast(err.message, true))
+        .apiBulkImportPoles(
+          sessionToken,
+          document.getElementById('bulkBatchSelect').value,
+          document.getElementById('bulkCsvText').value
+        );
+    }
+
+    function resolveIssuePrompt(issueId, poleNumber) {
+      const notes = prompt('Enter PWG Engineering resolution notes for Pole ' + poleNumber + ':');
+      if (notes === null) return;
+      google.script.run
+        .withSuccessHandler(() => { showToast('Issue resolved'); refreshWorkspace(); })
+        .withFailureHandler(err => showToast(err.message, true))
+        .apiUpdateIssueStatus(sessionToken, issueId, 'RESOLVED', notes);
+    }
+
+    function submitCreateAccount() {
+      const mods = ALL_MODULES.filter(m => document.getElementById('mod_' + m.id).checked).map(m => m.id);
+      google.script.run
+        .withSuccessHandler(() => {
+          showToast('Account created & synced to Google Sheets');
+          document.getElementById('accFullName').value = '';
+          document.getElementById('accUsername').value = '';
+          document.getElementById('accPassword').value = '';
+          refreshWorkspace();
+        })
+        .withFailureHandler(err => showToast(err.message, true))
+        .apiCreateAccount(sessionToken, {
+          fullName: document.getElementById('accFullName').value,
+          username: document.getElementById('accUsername').value,
+          email: document.getElementById('accEmail').value,
+          password: document.getElementById('accPassword').value,
+          role: document.getElementById('accRole').value,
+          modules: mods
+        });
+    }
+
+    function toggleAccountActive(user) {
+      google.script.run
+        .withSuccessHandler(() => { showToast('Account updated'); refreshWorkspace(); })
+        .withFailureHandler(err => showToast(err.message, true))
+        .apiUpdateAccountAccess(sessionToken, user.id, user.role, !user.active, user.modules, '');
+    }
+
+    init();
+  </script>
+</body>
+</html>

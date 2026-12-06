@@ -1,0 +1,13 @@
+<resources>
+    <string name="app_name">Pole Report</string>
+    <string name="app_full_title">Pole Correctness Report System</string>
+    <string name="app_subtitle">Power &amp; Water Group • Field Inspection &amp; Compliance</string>
+    <string name="certification_statement">This certifies that the following poles were inspected on the indicated dates. All the poles with errors were reported to the Power Group at most a day after they were erected.</string>
+    <string name="report_revision">Rev: 2022Jan25</string>
+    <string name="nav_dashboard">Overview</string>
+    <string name="nav_pwg">PWG Setup</string>
+    <string name="nav_pco">Field PCO</string>
+    <string name="nav_issues">Issues</string>
+    <string name="nav_final">Final Pass</string>
+    <string name="nav_accounts">Accounts</string>
+</resources>

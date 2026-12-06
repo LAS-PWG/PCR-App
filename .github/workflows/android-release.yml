@@ -1,0 +1,120 @@
+name: Build & Publish Android APK Release
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+    inputs:
+      tag_name:
+        description: "Release tag (e.g. v1.1.0)"
+        required: true
+        default: "v1.1.0"
+      version_code:
+        description: "Numeric versionCode (must increase each update)"
+        required: true
+        default: "2"
+      release_notes:
+        description: "What changed in this update?"
+        required: false
+        default: "Pole Correctness Report System update."
+
+permissions:
+  contents: write
+
+jobs:
+  build-and-release:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: "temurin"
+          java-version: "17"
+
+      - name: Setup Gradle
+        uses: gradle/actions/setup-gradle@v4
+
+      - name: Prepare debug keystore
+        run: |
+          if [ -f "debug.keystore.base64" ]; then
+            base64 -d debug.keystore.base64 > debug.keystore
+          elif [ ! -f "debug.keystore" ]; then
+            keytool -genkey -v -keystore debug.keystore -storepass android \
+              -alias androiddebugkey -keypass android -keyalg RSA -keysize 2048 \
+              -validity 10000 -dname "CN=Android Debug,O=Android,C=US"
+          fi
+
+      - name: Determine release version
+        id: ver
+        run: |
+          if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
+            TAG="${{ github.event.inputs.tag_name }}"
+            VCODE="${{ github.event.inputs.version_code }}"
+            NOTES="${{ github.event.inputs.release_notes }}"
+          else
+            TAG="${GITHUB_REF_NAME}"
+            VCODE="${{ github.run_number }}"
+            NOTES="Automated Android APK release ${TAG}."
+          fi
+          VNAME="${TAG#v}"
+          echo "tag=${TAG}" >> "$GITHUB_OUTPUT"
+          echo "version_name=${VNAME}" >> "$GITHUB_OUTPUT"
+          echo "version_code=${VCODE}" >> "$GITHUB_OUTPUT"
+          echo "notes=${NOTES}" >> "$GITHUB_OUTPUT"
+
+      - name: Build Android APK
+        run: |
+          chmod +x gradlew
+          if [ -n "${{ secrets.KEYSTORE_BASE64 }}" ]; then
+            echo "${{ secrets.KEYSTORE_BASE64 }}" | base64 -d > my-upload-key.jks
+            ./gradlew assembleRelease \
+              -Pandroid.injected.version.code=${{ steps.ver.outputs.version_code }} \
+              -Pandroid.injected.version.name=${{ steps.ver.outputs.version_name }}
+            cp app/build/outputs/apk/release/app-release.apk "PoleReport-${{ steps.ver.outputs.tag }}.apk"
+          else
+            ./gradlew assembleDebug
+            cp app/build/outputs/apk/debug/app-debug.apk "PoleReport-${{ steps.ver.outputs.tag }}.apk"
+          fi
+        env:
+          KEYSTORE_PATH: ${{ github.workspace }}/my-upload-key.jks
+          STORE_PASSWORD: ${{ secrets.STORE_PASSWORD }}
+          KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
+
+      - name: Publish GitHub Release with APK
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ steps.ver.outputs.tag }}
+          name: Pole Report ${{ steps.ver.outputs.tag }}
+          body: ${{ steps.ver.outputs.notes }}
+          files: PoleReport-${{ steps.ver.outputs.tag }}.apk
+
+      - name: Update docs/version.json for Web Portal & App Updater
+        env:
+          VERSION_CODE: ${{ steps.ver.outputs.version_code }}
+          VERSION_NAME: ${{ steps.ver.outputs.version_name }}
+          RELEASE_NOTES: ${{ steps.ver.outputs.notes }}
+          TAG_NAME: ${{ steps.ver.outputs.tag }}
+          REPO_NAME: ${{ github.repository }}
+        run: |
+          python3 - <<'PY'
+          import json, os, datetime
+          data = {
+              "versionCode": int(os.environ["VERSION_CODE"]),
+              "versionName": os.environ["VERSION_NAME"],
+              "releaseNotes": os.environ["RELEASE_NOTES"],
+              "apkDownloadUrl": f"https://github.com/{os.environ['REPO_NAME']}/releases/download/{os.environ['TAG_NAME']}/PoleReport-{os.environ['TAG_NAME']}.apk",
+              "updatedAt": datetime.datetime.utcnow().strftime("%Y-%m-%d")
+          }
+          with open("docs/version.json", "w", encoding="utf-8") as f:
+              json.dump(data, f, indent=2)
+              f.write("\n")
+          PY
+          git config user.name "github-actions[bot]"
+          git config user.email "github-actions[bot]@users.noreply.github.com"
+          git add docs/version.json
+          git diff --staged --quiet || git commit -m "Update docs/version.json for ${{ steps.ver.outputs.tag }}"
+          git push origin HEAD:main
