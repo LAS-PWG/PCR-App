@@ -29,14 +29,22 @@ jobs:
       - name: Checkout code
         uses: actions/checkout@v4
 
-      - name: Set up JDK 17
+      - name: Set up JDK 21
         uses: actions/setup-java@v4
         with:
           distribution: "temurin"
-          java-version: "17"
+          java-version: "21"
 
-      - name: Setup Gradle
+      - name: Setup Gradle 9.3.1
         uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: "9.3.1"
+
+      - name: Accept Android SDK licenses
+        run: |
+          if [ -n "$ANDROID_HOME" ] && [ -x "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" ]; then
+            yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --licenses > /dev/null 2>&1 || true
+          fi
 
       - name: Prepare debug keystore
         run: |
@@ -68,18 +76,19 @@ jobs:
 
       - name: Build Android APK
         run: |
-          chmod +x gradlew
-          if [ -n "${{ secrets.KEYSTORE_BASE64 }}" ]; then
-            echo "${{ secrets.KEYSTORE_BASE64 }}" | base64 -d > my-upload-key.jks
-            ./gradlew assembleRelease \
-              -Pandroid.injected.version.code=${{ steps.ver.outputs.version_code }} \
-              -Pandroid.injected.version.name=${{ steps.ver.outputs.version_name }}
+          [ -f ".env.example" ] || touch .env.example
+          if [ -n "$KEYSTORE_BASE64" ]; then
+            printf '%s' "$KEYSTORE_BASE64" | base64 -d > my-upload-key.jks
+            gradle assembleRelease
             cp app/build/outputs/apk/release/app-release.apk "PoleReport-${{ steps.ver.outputs.tag }}.apk"
           else
-            ./gradlew assembleDebug
+            gradle assembleDebug
             cp app/build/outputs/apk/debug/app-debug.apk "PoleReport-${{ steps.ver.outputs.tag }}.apk"
           fi
         env:
+          APP_VERSION_CODE: ${{ steps.ver.outputs.version_code }}
+          APP_VERSION_NAME: ${{ steps.ver.outputs.version_name }}
+          KEYSTORE_BASE64: ${{ secrets.KEYSTORE_BASE64 }}
           KEYSTORE_PATH: ${{ github.workspace }}/my-upload-key.jks
           STORE_PASSWORD: ${{ secrets.STORE_PASSWORD }}
           KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
