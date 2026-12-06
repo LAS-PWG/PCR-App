@@ -76,14 +76,17 @@ To let the GitHub Pages portal talk to it:
 
 ---
 
-## Step 5: Automatic Push to Phones via Firebase App Distribution (Optional, 100% Free)
-1. In **Firebase Console** (`gen-lang-client-0326718647`), register Android app `com.aistudio.polereport.mrxkqv` and copy its **App ID** (looks like `1:975538038265:android:...`).
-2. Under **App Distribution → Testers & Groups**, create a group named **`pwg-pco-team`** and add your PWG & PCO emails.
-3. Under **Project Settings → Service accounts → Generate new private key**, download the JSON key file. *(Never commit this file to GitHub!)*
-4. In your GitHub repo → **Settings → Secrets and variables → Actions**, add two repository secrets:
+## Step 5: Automatic Push to Active Allowed Users via Firebase App Distribution (100% Free)
+You don't need to manually maintain a separate tester list in Firebase—GitHub Actions automatically reads every **Active** account's email directly from your Google Sheet **`Users`** tab!
+
+1. In **Firebase Console**, create a project (e.g. `Pole-Report`) or open `gen-lang-client-0326718647`, register Android app **`com.aistudio.polereport.mrxkqv`**, and copy its **App ID** (`1:...:android:...`).
+2. Open **Release & Monitor → App Distribution** and click **Get started** once.
+3. Open **⚙ Project Settings → Service accounts → Generate new private key** to download the JSON key file.
+4. Copy the **`client_email`** inside that JSON file (e.g. `firebase-adminsdk-...@...iam.gserviceaccount.com`) and **Share** your Google Sheet (`1CiNDBaoG3Tdm1NsfGZ-u5Ql0X7_N8iZuK8THjtcg2dY`) with that email as **Viewer** (so GitHub Actions can read the `Users` tab).
+5. In your GitHub repo → **Settings → Secrets and variables → Actions**, add two repository secrets:
    - `FIREBASE_APP_ID`: your Firebase Android App ID
-   - `FIREBASE_SERVICE_ACCOUNT`: paste the full contents of the downloaded JSON key
-5. Now every time you run **Build & Publish Android APK Release** in GitHub Actions, GitHub builds the APK and automatically pushes it to your team's phones via Firebase **App Tester**!
+   - `FIREBASE_SERVICE_ACCOUNT`: full contents of the downloaded JSON key
+6. Now every time you run **Build & Publish Android APK Release** in GitHub Actions, it automatically reads all **`active = true`** emails from your `Users` sheet and pushes the APK strictly to those active allowed users via **Firebase App Tester**! Deactivating a user in Admin Accounts automatically stops future builds from going to them.
 
 ---
 

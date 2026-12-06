@@ -104,8 +104,60 @@ jobs:
             echo "enabled=false" >> "$GITHUB_OUTPUT"
           fi
 
-      - name: Upload APK to Firebase App Distribution
+      - name: Fetch Active Allowed Users from Google Sheet
+        id: active_users
         if: steps.fb_check.outputs.enabled == 'true'
+        env:
+          FB_SA: ${{ secrets.FIREBASE_SERVICE_ACCOUNT }}
+          SPREADSHEET_ID: 1CiNDBaoG3Tdm1NsfGZ-u5Ql0X7_N8iZuK8THjtcg2dY
+        run: |
+          python3 -m pip install --quiet google-auth requests
+          python3 - <<'PY'
+          import json, os, re, requests
+          from google.oauth2 import service_account
+          from google.auth.transport.requests import Request
+
+          sa_info = json.loads(os.environ["FB_SA"])
+          creds = service_account.Credentials.from_service_account_info(
+              sa_info,
+              scopes=["https://www.googleapis.com/auth/spreadsheets.readonly"]
+          )
+          creds.refresh(Request())
+
+          sheet_id = os.environ["SPREADSHEET_ID"]
+          url = f"https://sheets.googleapis.com/v4/spreadsheets/{sheet_id}/values/Users!A2:K"
+          resp = requests.get(url, headers={"Authorization": f"Bearer {creds.token}"}, timeout=20)
+
+          email_re = re.compile(r"^[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}$")
+          active_emails = []
+          if resp.ok:
+              rows = resp.json().get("values", [])
+              for row in rows:
+                  email = (row[2] if len(row) > 2 else "").lstrip("'").strip().lower()
+                  active_val = (row[7] if len(row) > 7 else "true").lstrip("'").strip().lower()
+                  if active_val == "true" and email_re.match(email) and email not in active_emails:
+                      active_emails.append(email)
+              print(f"Loaded {len(active_emails)} active allowed user email(s) from Google Sheet Users tab.")
+          else:
+              print(f"Could not read Users tab (HTTP {resp.status_code}). Share the Google Sheet with {sa_info.get('client_email', 'service-account')} as Viewer.")
+
+          with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as out:
+              out.write(f"emails={','.join(active_emails)}\n")
+              out.write(f"count={len(active_emails)}\n")
+          PY
+
+      - name: Upload APK to Firebase App Distribution (Active Sheet Users)
+        if: steps.fb_check.outputs.enabled == 'true' && steps.active_users.outputs.count != '0'
+        uses: wzieba/Firebase-Distribution-Github-Action@v1
+        with:
+          appId: ${{ secrets.FIREBASE_APP_ID }}
+          serviceCredentialsFileContent: ${{ secrets.FIREBASE_SERVICE_ACCOUNT }}
+          testers: ${{ steps.active_users.outputs.emails }}
+          file: PoleReport-${{ steps.ver.outputs.tag }}.apk
+          releaseNotes: ${{ steps.ver.outputs.notes }}
+
+      - name: Upload APK to Firebase App Distribution (Fallback Group)
+        if: steps.fb_check.outputs.enabled == 'true' && steps.active_users.outputs.count == '0'
         uses: wzieba/Firebase-Distribution-Github-Action@v1
         with:
           appId: ${{ secrets.FIREBASE_APP_ID }}
