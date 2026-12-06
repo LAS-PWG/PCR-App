@@ -127,6 +127,8 @@ jobs:
           from google.auth.transport.requests import Request
 
           sa_info = json.loads(os.environ["FB_SA"])
+          project_id = sa_info.get("project_id", "")
+          client_email = sa_info.get("client_email", "service-account")
           creds = service_account.Credentials.from_service_account_info(
               sa_info,
               scopes=["https://www.googleapis.com/auth/spreadsheets.readonly"]
@@ -144,11 +146,18 @@ jobs:
               for row in rows:
                   email = (row[2] if len(row) > 2 else "").lstrip("'").strip().lower()
                   active_val = (row[7] if len(row) > 7 else "true").lstrip("'").strip().lower()
-                  if active_val == "true" and email_re.match(email) and email not in active_emails:
+                  if active_val in ("true", "yes", "1") and email_re.match(email) and email not in active_emails:
                       active_emails.append(email)
-              print(f"Loaded {len(active_emails)} active allowed user email(s) from Google Sheet Users tab.")
+              print(f"Loaded {len(active_emails)} active allowed user email(s) from Google Sheet Users tab (scanned {len(rows)} row(s)).")
           else:
-              print(f"Could not read Users tab (HTTP {resp.status_code}). Share the Google Sheet with {sa_info.get('client_email', 'service-account')} as Viewer.")
+              err_msg = ""
+              try:
+                  err_msg = resp.json().get("error", {}).get("message", "")
+              except Exception:
+                  pass
+              print(f"::warning::Could not read Users tab (HTTP {resp.status_code}): {err_msg}")
+              print(f"::warning::1) Enable Google Sheets API at: https://console.cloud.google.com/apis/library/sheets.googleapis.com?project={project_id}")
+              print(f"::warning::2) Share the Google Sheet as Viewer with: {client_email}")
 
           with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as out:
               out.write(f"emails={','.join(active_emails)}\n")
@@ -165,13 +174,12 @@ jobs:
           file: PoleReport-${{ steps.ver.outputs.tag }}.apk
           releaseNotes: ${{ steps.ver.outputs.notes }}
 
-      - name: Upload APK to Firebase App Distribution (Fallback Group)
+      - name: Upload APK to Firebase App Distribution (No Active Users Loaded)
         if: steps.fb_check.outputs.enabled == 'true' && steps.active_users.outputs.count == '0'
         uses: wzieba/Firebase-Distribution-Github-Action@v1
         with:
           appId: ${{ secrets.FIREBASE_APP_ID }}
           serviceCredentialsFileContent: ${{ secrets.FIREBASE_SERVICE_ACCOUNT }}
-          groups: pwg-pco-team
           file: PoleReport-${{ steps.ver.outputs.tag }}.apk
           releaseNotes: ${{ steps.ver.outputs.notes }}
 
