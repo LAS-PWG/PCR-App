@@ -54,12 +54,15 @@ fun FinalReportScreen(
         photoUri: Uri?
     ) -> Unit,
     onExportCsv: (batchId: String?) -> Pair<Uri, java.io.File>?,
+    isAuditMode: Boolean = false,
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
     val user = uiState.currentUser ?: return
     val ws = uiState.workspace
-    val isReadOnly = user.role == AppRole.VIEWER
+    val isReadOnly = if (isAuditMode) !user.hasModule(AppModule.POLE_AUDIT) else user.role == AppRole.VIEWER
+    val recordsSource = if (isAuditMode) ws.poleAudits else ws.finalInspections
+    val reportTitle = if (isAuditMode) "PWG Pole Audit" else "Pole Inspection Report"
 
     val selectedBatch = ws.batches.firstOrNull { it.id == uiState.selectedBatchId } ?: ws.batches.firstOrNull()
     val project = selectedBatch?.let { b -> ws.projects.firstOrNull { it.id == b.projectId } }
@@ -71,8 +74,8 @@ fun FinalReportScreen(
         if (idx >= 0) idx else 0
     }
     val currentPole = batchPoles.getOrNull(currentIndex)
-    val existingRecord = remember(ws.finalInspections, currentPole?.id) {
-        currentPole?.let { p -> ws.finalInspections.firstOrNull { it.poleId == p.id } }
+    val existingRecord = remember(recordsSource, currentPole?.id) {
+        currentPole?.let { p -> recordsSource.firstOrNull { it.poleId == p.id } }
     }
 
     // Form state bound to currentPole
@@ -139,9 +142,9 @@ fun FinalReportScreen(
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         Column(modifier = Modifier.weight(1f)) {
-                            Text("Pole Inspection Report", style = MaterialTheme.typography.headlineSmall)
+                            Text(reportTitle, style = MaterialTheme.typography.headlineSmall)
                             Text(
-                                text = stringResource(R.string.report_revision),
+                                text = stringResource(R.string.report_revision) + if (isAuditMode) " • PWG Audit" else "",
                                 style = MaterialTheme.typography.labelSmall,
                                 fontStyle = FontStyle.Italic,
                                 color = MaterialTheme.colorScheme.primary
@@ -154,14 +157,14 @@ fun FinalReportScreen(
                                     val shareIntent = Intent(Intent.ACTION_SEND).apply {
                                         type = "text/csv"
                                         putExtra(Intent.EXTRA_STREAM, exported.first)
-                                        putExtra(Intent.EXTRA_SUBJECT, "Pole Inspection Report ${selectedBatch?.batchNumber.orEmpty()}")
+                                        putExtra(Intent.EXTRA_SUBJECT, "$reportTitle ${selectedBatch?.batchNumber.orEmpty()}")
                                         addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
                                     }
-                                    context.startActivity(Intent.createChooser(shareIntent, "Export Pole Inspection Report"))
+                                    context.startActivity(Intent.createChooser(shareIntent, "Export $reportTitle"))
                                 }
                             },
                             enabled = batchPoles.isNotEmpty(),
-                            modifier = Modifier.heightIn(min = 44.dp).testTag("export_final_report_btn")
+                            modifier = Modifier.heightIn(min = 44.dp).testTag(if (isAuditMode) "export_pole_audit_btn" else "export_final_report_btn")
                         ) {
                             Icon(Icons.Filled.Share, contentDescription = null, modifier = Modifier.size(18.dp))
                             Spacer(Modifier.width(6.dp))
@@ -190,7 +193,7 @@ fun FinalReportScreen(
 
                     if (selectedBatch != null) {
                         val completedCount = batchPoles.count { pole ->
-                            ws.finalInspections.any { it.poleId == pole.id && it.isComplete }
+                            recordsSource.any { it.poleId == pole.id && it.isComplete }
                         }
                         Row(
                             modifier = Modifier.fillMaxWidth(),
@@ -215,9 +218,12 @@ fun FinalReportScreen(
             item {
                 OutlinedCard(modifier = Modifier.fillMaxWidth()) {
                     Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                        Text("Batch Inspection Summary (A–H)", style = MaterialTheme.typography.titleSmall)
+                        Text(
+                            if (isAuditMode) "Batch Pole Audit Summary (A–H)" else "Batch Inspection Summary (A–H)",
+                            style = MaterialTheme.typography.titleSmall
+                        )
                         batchPoles.forEachIndexed { idx, p ->
-                            val rec = ws.finalInspections.firstOrNull { it.poleId == p.id }
+                            val rec = recordsSource.firstOrNull { it.poleId == p.id }
                             Row(
                                 modifier = Modifier.fillMaxWidth(),
                                 horizontalArrangement = Arrangement.SpaceBetween,
@@ -242,9 +248,9 @@ fun FinalReportScreen(
         if (currentPole == null || selectedBatch == null) {
             item {
                 EmptyStateCard(
-                    icon = Icons.Filled.FactCheck,
-                    title = "No Poles Ready for Final Inspection",
-                    subtitle = "Select a batch with registered poles to begin completing the Rev 2022Jan25 per-pole inspection checklist."
+                    icon = if (isAuditMode) Icons.Filled.Rule else Icons.Filled.FactCheck,
+                    title = if (isAuditMode) "No Poles Ready for PWG Audit" else "No Poles Ready for Final Inspection",
+                    subtitle = "Select a batch with registered poles to begin completing the Rev 2022Jan25 per-pole checklist."
                 )
             }
         } else {
@@ -404,7 +410,7 @@ fun FinalReportScreen(
                                 value = inspectedDate,
                                 onValueChange = { inspectedDate = it },
                                 enabled = !isReadOnly,
-                                label = { Text("H • Date Inspected") },
+                                label = { Text(if (isAuditMode) "H • Date Audited" else "H • Date Inspected") },
                                 placeholder = { Text("YYYY-MM-DD") },
                                 singleLine = true,
                                 modifier = Modifier.weight(1f)
@@ -420,12 +426,13 @@ fun FinalReportScreen(
                         )
 
                         if (existingRecord != null && (existingRecord.photoLocalPath.isNotBlank() || existingRecord.photoUrl.isNotBlank())) {
+                            val cap = if (isAuditMode) "Audit Photo" else "Final Pass"
                             PhotoPreviewThumbnail(
                                 localPath = existingRecord.photoLocalPath,
                                 driveUrl = existingRecord.photoUrl,
-                                caption = "Final Pass",
+                                caption = cap,
                                 onOpenFull = {
-                                    previewPhoto = Triple(existingRecord.photoLocalPath, existingRecord.photoUrl, "Final Pass • Pole ${currentPole.poleNumber}")
+                                    previewPhoto = Triple(existingRecord.photoLocalPath, existingRecord.photoUrl, "$cap • Pole ${currentPole.poleNumber}")
                                 }
                             )
                         }
@@ -443,7 +450,13 @@ fun FinalReportScreen(
                             ) {
                                 Icon(Icons.Filled.CameraAlt, contentDescription = null)
                                 Spacer(Modifier.width(8.dp))
-                                Text(if (capturedPhotoUri != null) "Final Photo Captured ✓" else "Capture Final Pass Watermarked Photo")
+                                Text(
+                                    if (capturedPhotoUri != null) {
+                                        if (isAuditMode) "Audit Photo Captured ✓" else "Final Photo Captured ✓"
+                                    } else {
+                                        if (isAuditMode) "Capture Audit Watermarked Photo" else "Capture Final Pass Watermarked Photo"
+                                    }
+                                )
                             }
                         }
 
@@ -463,7 +476,7 @@ fun FinalReportScreen(
                                 ) {
                                     Icon(Icons.Filled.Save, contentDescription = null)
                                     Spacer(Modifier.width(6.dp))
-                                    Text("Save Pole")
+                                    Text(if (isAuditMode) "Save Audit" else "Save Pole")
                                 }
 
                                 if (currentIndex < batchPoles.lastIndex) {

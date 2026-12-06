@@ -62,7 +62,7 @@ fun AccountsScreen(
                 Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
                     Text("Accounts & Modular Access", style = MaterialTheme.typography.headlineSmall)
                     Text(
-                        "Manage PWG Engineers, PCO Site Inspectors (PCO 1 & 2), Access Levels, and per-user feature modules.",
+                        "Manage PWG Engineers, SPE, PE, PCO Site Inspectors (PCO 1 & 2), Access Levels, and per-user feature modules.",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
@@ -75,12 +75,12 @@ fun AccountsScreen(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
-                    val pwgCount = ws.users.count { it.role == AppRole.PWG_ENGINEER && it.active }
+                    val pwgCount = ws.users.count { it.role.isSiteEngineerRole() && it.active }
                     val pcoCount = ws.users.count { it.role == AppRole.PCO_INSPECTOR && it.active }
                     val adminCount = ws.users.count { it.role == AppRole.ADMIN && it.active }
                     TechCodeChip(text = "Admins: $adminCount")
                     TechCodeChip(
-                        text = "PWG Engrs: $pwgCount",
+                        text = "PWG/SPE/PE: $pwgCount",
                         containerColor = MaterialTheme.colorScheme.secondaryContainer,
                         contentColor = MaterialTheme.colorScheme.onSecondaryContainer
                     )

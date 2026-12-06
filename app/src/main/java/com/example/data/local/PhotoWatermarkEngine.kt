@@ -148,16 +148,18 @@ object PhotoWatermarkEngine {
         context: Context,
         project: ProjectSite?,
         batch: ProjectBatch?,
-        records: List<FinalInspectionRecord>
+        records: List<FinalInspectionRecord>,
+        reportTitle: String = "Pole Inspection Report",
+        filePrefix: String = "Pole_Inspection_Report"
     ): Pair<Uri, File>? {
         return try {
             val exportDir = File(context.filesDir, "exports").apply { mkdirs() }
             val safeBatch = (batch?.batchNumber ?: "ALL").replace(Regex("[^A-Za-z0-9_.-]"), "_")
             val stamp = SimpleDateFormat("yyyyMMdd_HHmm", Locale.US).format(Date())
-            val csvFile = File(exportDir, "Pole_Inspection_Report_${safeBatch}_${stamp}.csv")
+            val csvFile = File(exportDir, "${filePrefix}_${safeBatch}_${stamp}.csv")
 
             val content = buildString {
-                appendLine("\"Pole Inspection Report\"")
+                appendLine("\"${csvEscape(reportTitle)}\"")
                 appendLine("\"Rev: 2022Jan25\"")
                 appendLine("\"Project\",\"${csvEscape(project?.siteName ?: batch?.siteCode.orEmpty())}\"")
                 appendLine("\"Batch No\",\"${csvEscape(batch?.batchNumber.orEmpty())}\"")

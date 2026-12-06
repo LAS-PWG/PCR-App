@@ -7,7 +7,7 @@
   <link rel="icon" href="favicon.ico" sizes="any" />
   <link rel="icon" type="image/png" href="favicon.png" />
   <link rel="apple-touch-icon" href="apple-touch-icon.png" />
-  <link rel="stylesheet" href="styles.css?v=4" />
+  <link rel="stylesheet" href="styles.css?v=5" />
   <script>
     (function () {
       try {
@@ -50,6 +50,7 @@
         <button class="ribbon-tab" data-tab="pwg" role="tab" onclick="onRibbonTabClick('pwg')" ondblclick="toggleRibbonCollapse()">PWG Projects &amp; Poles</button>
         <button class="ribbon-tab" data-tab="issues" role="tab" onclick="onRibbonTabClick('issues')" ondblclick="toggleRibbonCollapse()">Issue Monitoring</button>
         <button class="ribbon-tab" data-tab="report" role="tab" onclick="onRibbonTabClick('report')" ondblclick="toggleRibbonCollapse()">Final Inspection Report</button>
+        <button class="ribbon-tab" data-tab="audit" role="tab" onclick="onRibbonTabClick('audit')" ondblclick="toggleRibbonCollapse()">Pole Audit (PWG)</button>
         <button class="ribbon-tab" data-tab="accounts" role="tab" onclick="onRibbonTabClick('accounts')" ondblclick="toggleRibbonCollapse()">Admin Accounts</button>
         <button class="ribbon-tab" data-tab="downloads" role="tab" onclick="onRibbonTabClick('downloads')" ondblclick="toggleRibbonCollapse()">About &amp; App</button>
       </div>
@@ -112,13 +113,17 @@
               <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="4" width="18" height="6" rx="1"/><rect x="3" y="14" width="18" height="6" rx="1"/></svg>
               <span>New Batch</span>
             </button>
+            <button class="ribbon-cmd" onclick="focusEl('linkPcaInput')">
+              <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M10 13a5 5 0 0 0 7.54.54l3-3a5 5 0 0 0-7.07-7.07l-1.72 1.71"/><path d="M14 11a5 5 0 0 0-7.54-.54l-3 3a5 5 0 0 0 7.07 7.07l1.71-1.71"/></svg>
+              <span>Link PCA</span>
+            </button>
             <button class="ribbon-cmd" onclick="focusEl('poleNumber')">
               <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polygon points="13 2 3 14 12 14 11 22 21 10 12 10 13 2"/></svg>
               <span>Add Pole</span>
             </button>
-            <button class="ribbon-cmd" onclick="focusEl('bulkCsvText')">
+            <button class="ribbon-cmd" onclick="focusEl('bulkCsvFile')">
               <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="17 8 12 3 7 8"/><line x1="12" y1="3" x2="12" y2="15"/></svg>
-              <span>Bulk CSV</span>
+              <span>Bulk Upload</span>
             </button>
           </div>
           <div class="ribbon-group-label">PWG Engineering Setup</div>
@@ -178,6 +183,27 @@
             </button>
           </div>
           <div class="ribbon-group-label">Report Output (Rev: 2022Jan25)</div>
+        </div>
+      </div>
+
+      <!-- PWG Pole Audit Ribbon Commands -->
+      <div class="ribbon-pane hidden" data-ribbon-for="audit">
+        <div class="ribbon-group">
+          <div class="ribbon-group-items">
+            <button class="ribbon-cmd" onclick="focusEl('auditPoleSelect')">
+              <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M9 11l3 3L22 4"/><path d="M21 12v7a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11"/></svg>
+              <span>Audit Pole</span>
+            </button>
+            <button class="ribbon-cmd" onclick="window.print()">
+              <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="6 9 6 2 18 2 18 9"/><path d="M6 18H4a2 2 0 0 1-2-2v-5a2 2 0 0 1 2-2h16a2 2 0 0 1 2 2v5a2 2 0 0 1-2 2h-2"/><rect x="6" y="14" width="12" height="8"/></svg>
+              <span>Print / PDF</span>
+            </button>
+            <button class="ribbon-cmd" onclick="refreshWorkspace()">
+              <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="23 4 23 10 17 10"/><path d="M20.49 15a9 9 0 1 1-2.12-9.36L23 10"/></svg>
+              <span>Refresh Audit</span>
+            </button>
+          </div>
+          <div class="ribbon-group-label">PWG Pole Audit (Rev: 2022Jan25)</div>
         </div>
       </div>
 
@@ -273,22 +299,50 @@
         </div>
 
         <div class="card">
-          <h3 class="section-title">2. Create Batch &amp; Linked PCAs</h3>
+          <h3 class="section-title">2. Create Batch &amp; Assign Team</h3>
+          <p class="muted" style="margin-top:0;">PCAs are linked separately in Step 3 so new PCAs can be added to any existing batch.</p>
           <label>Project Site</label>
           <select id="batchSiteSelect"></select>
           <label>Batch Suffix (e.g. 1 or 1.1 &rarr; PRS-1)</label>
           <input id="batchSuffix" type="text" placeholder="1" />
-          <label>Linked PCA Numbers (comma-separated)</label>
-          <input id="batchPcas" type="text" placeholder="PCA-2026-001, PCA-2026-002" />
-          <label>Assign PCO Site Inspector</label>
-          <select id="batchPcoSelect"></select>
+          <label>1. Required PE (Project / Site Engineer)</label>
+          <select id="batchPeSelect"></select>
+          <label>2. Required PCO (Primary PCO 1)</label>
+          <select id="batchPcoSelect" onchange="syncOptionalPcoOptions()"></select>
+          <label>3. Additional PCO (Optional PCO 2)</label>
+          <select id="batchPco2Select"></select>
           <button class="btn" onclick="submitAddBatch()">Create Batch</button>
         </div>
       </div>
 
       <div class="grid-2">
         <div class="card">
-          <h3 class="section-title">3. Add Pole Spec &amp; Reference Image</h3>
+          <h3 class="section-title">3. Link New PCA(s) to Existing Batch</h3>
+          <label>Target Existing Batch</label>
+          <select id="linkPcaBatchSelect" onchange="updateLinkPcaBatchHint()"></select>
+          <p id="linkPcaExistingHint" class="muted" style="margin-top:0;">Currently linked PCAs: —</p>
+          <label>New PCA Number(s) to Append (comma-separated)</label>
+          <input id="linkPcaInput" type="text" placeholder="PCA-2026-001, PCA-2026-002" />
+          <button class="btn" onclick="submitLinkPcas()">Link PCA(s) to Batch</button>
+        </div>
+
+        <div class="card">
+          <h3 class="section-title">Update Existing Batch Team (PE / PCO)</h3>
+          <label>Target Batch</label>
+          <select id="teamBatchSelect" onchange="populateEditTeamForBatch()"></select>
+          <label>1. Required PE</label>
+          <select id="editBatchPeSelect"></select>
+          <label>2. Required PCO (PCO 1)</label>
+          <select id="editBatchPcoSelect" onchange="syncEditOptionalPcoOptions()"></select>
+          <label>3. Additional PCO (Optional PCO 2)</label>
+          <select id="editBatchPco2Select"></select>
+          <button class="btn btn-outline" onclick="submitUpdateBatchTeam()">Save Batch Team</button>
+        </div>
+      </div>
+
+      <div class="grid-2">
+        <div class="card">
+          <h3 class="section-title">4. Add Pole Spec &amp; Reference Image</h3>
           <label>Batch</label>
           <select id="poleBatchSelect"></select>
           <label>PCA Number</label>
@@ -314,14 +368,20 @@
         </div>
 
         <div class="card">
-          <h3 class="section-title">Bulk Upload Poles (Excel / CSV Paste)</h3>
-          <p class="muted">
-            Columns: <span class="mono">PCA, PoleNo, LotA, LotB, Type(Primary/Secondary/Stub), Guying(Y/N), AlleyArm(Y/N), Transformer(Y/N)</span>
+          <div class="row-between" style="margin-bottom:8px;">
+            <h3 class="section-title" style="margin:0;">Bulk Upload Poles (File or CSV Paste)</h3>
+            <button type="button" class="btn btn-outline btn-sm" onclick="copyBulkHeaders()">Copy Required Headers</button>
+          </div>
+          <p class="muted" style="margin-top:0;">
+            Required headers: <span class="mono">PCA,PoleNo,LotA,LotB,Type,Guying,AlleyArm,Transformer</span>
           </p>
           <label>Target Batch</label>
           <select id="bulkBatchSelect"></select>
-          <label>Paste CSV or Tab-Separated Rows</label>
-          <textarea id="bulkCsvText" rows="7" placeholder="PCA-2026-001, P-01, B12 L04, B12 L05, Primary, Y, Y, N"></textarea>
+          <label>Upload CSV / TSV / TXT File</label>
+          <input id="bulkCsvFile" type="file" accept=".csv,.tsv,.txt,text/csv,text/plain" onchange="handleBulkFileSelect(this)" />
+          <p id="bulkFileStatus" class="muted" style="margin-top:-6px;"></p>
+          <label>Or Paste CSV / Tab-Separated Rows</label>
+          <textarea id="bulkCsvText" rows="6" placeholder="PCA,PoleNo,LotA,LotB,Type,Guying,AlleyArm,Transformer&#10;PCA-2026-001,P-01,B12 L04,B12 L05,Primary,Y,Y,N"></textarea>
           <button class="btn btn-amber" onclick="submitBulkPoles()">Import Poles to GSheet</button>
         </div>
       </div>
@@ -364,6 +424,81 @@
       </div>
     </section>
 
+    <!-- PWG POLE AUDIT TAB (SAME REV: 2022Jan25 FORMAT & METHOD AS FINAL REPORT) -->
+    <section id="tab-audit" class="hidden">
+      <div class="card no-print">
+        <div class="row-between" style="margin-bottom:10px;">
+          <h3 class="section-title" style="margin:0;">PWG Pole Audit Entry (Rev: 2022Jan25)</h3>
+          <div class="row-gap" style="align-items:center;">
+            <label style="margin:0;">Batch:</label>
+            <select id="auditBatchFilter" style="width:220px;margin:0;" onchange="onAuditBatchChange()"></select>
+          </div>
+        </div>
+        <div class="grid-2">
+          <div>
+            <label>Select Pole to Audit</label>
+            <select id="auditPoleSelect" onchange="loadPoleIntoAuditForm()"></select>
+            <div class="row-gap">
+              <div style="flex:1;"><label>Unit Constructed A</label><input id="auditUnitA" type="text" placeholder="Unit A" /></div>
+              <div style="flex:1;"><label>Unit Constructed B</label><input id="auditUnitB" type="text" placeholder="Unit B" /></div>
+            </div>
+            <label>A • Pole Number on Metal Plate</label>
+            <input id="auditPlateNo" type="text" placeholder="P-01" />
+            <div class="row-gap">
+              <div style="flex:1;"><label>G • Pole Erection Date</label><input id="auditErectionDate" type="date" /></div>
+              <div style="flex:1;"><label>H • Date Audited</label><input id="auditInspectedDate" type="date" /></div>
+            </div>
+          </div>
+          <div>
+            <div class="row-gap">
+              <div style="flex:1;">
+                <label>B • Centered Between Lots?</label>
+                <select id="auditCheckB"><option value="">—</option><option value="Y">Yes (Y)</option><option value="N">No (N)</option></select>
+              </div>
+              <div style="flex:1;">
+                <label>C • Outside Property Line?</label>
+                <select id="auditCheckC"><option value="">—</option><option value="Y">Yes (Y)</option><option value="N">No (N)</option></select>
+              </div>
+            </div>
+            <div class="row-gap">
+              <div style="flex:1;">
+                <label>D • Pole Vertical?</label>
+                <select id="auditCheckD"><option value="">—</option><option value="Y">Yes (Y)</option><option value="N">No (N)</option></select>
+              </div>
+              <div style="flex:1;">
+                <label>E • Anchor Rod Centered?</label>
+                <select id="auditCheckE"><option value="">—</option><option value="Y">Yes (Y)</option><option value="N">No (N)</option><option value="N/A">N/A</option></select>
+              </div>
+              <div style="flex:1;">
+                <label>F • Alley Arm Parallel?</label>
+                <select id="auditCheckF"><option value="">—</option><option value="Y">Yes (Y)</option><option value="N">No (N)</option><option value="N/A">N/A</option></select>
+              </div>
+            </div>
+            <label>Remarks</label>
+            <input id="auditRemarks" type="text" placeholder="PWG audit observations / defects" />
+            <label>Audit Photo (optional, saved to Google Drive)</label>
+            <input id="auditPhotoFile" type="file" accept="image/*" />
+            <button class="btn" onclick="submitPoleAudit()">Save Pole Audit</button>
+          </div>
+        </div>
+      </div>
+
+      <div class="card">
+        <div class="row-between no-print" style="margin-bottom:14px;">
+          <span class="muted">Independent PWG Pole Audit sheet stored in the <span class="mono">PoleAudits</span> Google Sheet tab.</span>
+          <button class="btn" onclick="window.print()">Print / Save PDF Audit</button>
+        </div>
+        <div style="text-align:center;margin-bottom:10px;">
+          <h2 style="margin:0;">PWG Pole Audit Report</h2>
+          <div style="font-style:italic;font-size:12px;color:var(--muted);">Rev: 2022Jan25</div>
+        </div>
+        <p style="font-size:12px;font-style:italic;color:var(--muted);">
+          This certifies that the following poles were audited by Power &amp; Water Group (PWG) on the indicated dates using the Rev: 2022Jan25 inspection criteria.
+        </p>
+        <div class="table-wrap"><table id="poleAuditTable"></table></div>
+      </div>
+    </section>
+
     <!-- ACCOUNTS TAB -->
     <section id="tab-accounts" class="hidden">
       <div class="grid-2">
@@ -380,6 +515,8 @@
           <label>Access Level (Role)</label>
           <select id="accRole" onchange="applyRoleDefaultModules()">
             <option value="PWG_ENGINEER">PWG Engineer</option>
+            <option value="SPE">Senior Project Engineer (SPE)</option>
+            <option value="PE">Project Engineer (PE)</option>
             <option value="PCO_INSPECTOR">Pole Correction Officer (PCO)</option>
             <option value="ADMIN">System Administrator</option>
             <option value="VIEWER">Read-Only Viewer</option>
@@ -423,6 +560,6 @@
   </footer>
 
   <div id="toast" class="toast hidden"></div>
-  <script src="app.js?v=4"></script>
+  <script src="app.js?v=5"></script>
 </body>
 </html>

@@ -238,7 +238,8 @@ fun PoleReportApp(
                                 onSelectBatch = viewModel::selectBatch,
                                 onAddSite = viewModel::addProjectSite,
                                 onAddBatch = viewModel::addProjectBatch,
-                                onUpdateBatch = viewModel::updateBatchPcasAndPco,
+                                onLinkPcas = viewModel::linkPcasToBatch,
+                                onUpdateBatchTeam = viewModel::updateBatchTeam,
                                 onSavePole = viewModel::addOrUpdatePole,
                                 onBulkImportCsv = viewModel::importBulkPolesCsv
                             )
@@ -268,7 +269,17 @@ fun PoleReportApp(
                                 onSelectBatch = viewModel::selectBatch,
                                 onSelectPole = viewModel::selectPole,
                                 onSaveFinalInspection = viewModel::saveFinalInspection,
-                                onExportCsv = viewModel::exportBatchInspectionCsv
+                                onExportCsv = { viewModel.exportBatchInspectionCsv(it, isAudit = false) },
+                                isAuditMode = false
+                            )
+
+                            NavTab.POLE_AUDIT -> FinalReportScreen(
+                                uiState = uiState,
+                                onSelectBatch = viewModel::selectBatch,
+                                onSelectPole = viewModel::selectPole,
+                                onSaveFinalInspection = viewModel::savePoleAudit,
+                                onExportCsv = { viewModel.exportBatchInspectionCsv(it, isAudit = true) },
+                                isAuditMode = true
                             )
 
                             NavTab.ACCOUNTS -> AccountsScreen(
@@ -344,6 +355,7 @@ private fun tabLabel(tab: NavTab): String = when (tab) {
     NavTab.PCO_FIELD -> "PCO"
     NavTab.ISSUES -> "Issues"
     NavTab.FINAL_REPORT -> "Final"
+    NavTab.POLE_AUDIT -> "Audit"
     NavTab.ACCOUNTS -> "Users"
 }
 
@@ -353,5 +365,6 @@ private fun tabIcon(tab: NavTab): ImageVector = when (tab) {
     NavTab.PCO_FIELD -> Icons.Filled.CameraAlt
     NavTab.ISSUES -> Icons.Filled.ReportProblem
     NavTab.FINAL_REPORT -> Icons.Filled.FactCheck
+    NavTab.POLE_AUDIT -> Icons.Filled.Rule
     NavTab.ACCOUNTS -> Icons.Filled.ManageAccounts
 }

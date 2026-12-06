@@ -16,19 +16,23 @@ const CONFIG = {
     POLES: 'Poles',
     FIELD_UPDATES: 'FieldUpdates',
     ISSUES: 'Issues',
-    FINAL_INSPECTIONS: 'FinalInspections'
+    FINAL_INSPECTIONS: 'FinalInspections',
+    POLE_AUDITS: 'PoleAudits'
   },
   SESSION_TTL_MS: 8 * 60 * 60 * 1000 // 8 hours
 };
 
+const VALID_ROLES = ['ADMIN', 'PWG_ENGINEER', 'SPE', 'PE', 'PCO_INSPECTOR', 'VIEWER'];
+
 const HEADERS = {
   Users: ['id', 'username', 'email', 'fullName', 'role', 'passwordSalt', 'passwordHash', 'active', 'modulesCsv', 'assignedSiteIdsCsv', 'createdAt'],
   Projects: ['id', 'siteCode', 'siteName', 'location', 'createdBy', 'createdAt'],
-  Batches: ['id', 'projectId', 'siteCode', 'batchNumber', 'pcaNumbersCsv', 'assignedPcoId', 'assignedPcoName', 'meralcoStartDate', 'status', 'createdBy', 'createdAt'],
+  Batches: ['id', 'projectId', 'siteCode', 'batchNumber', 'pcaNumbersCsv', 'assignedPcoId', 'assignedPcoName', 'meralcoStartDate', 'status', 'createdBy', 'createdAt', 'assignedPeId', 'assignedPeName', 'assignedPco2Id', 'assignedPco2Name'],
   Poles: ['id', 'projectId', 'batchId', 'pcaNumber', 'poleNumber', 'locationLotA', 'locationLotB', 'poleType', 'hasGuying', 'hasAlleyArm', 'hasTransformer', 'refImageDriveId', 'refImageUrl', 'refImageLocalPath', 'assignedPcoId', 'overallStatus', 'createdBy', 'createdAt'],
   FieldUpdates: ['id', 'poleId', 'poleNumber', 'batchId', 'category', 'status', 'notes', 'photoDriveId', 'photoUrl', 'photoLocalPath', 'updatedBy', 'updatedByRole', 'timestamp'],
   Issues: ['id', 'poleId', 'poleNumber', 'batchId', 'siteCode', 'category', 'severity', 'title', 'description', 'status', 'photoDriveId', 'photoUrl', 'photoLocalPath', 'reportedBy', 'reportedAt', 'resolutionNotes', 'resolvedBy', 'resolvedAt'],
-  FinalInspections: ['id', 'poleId', 'poleNumber', 'batchId', 'siteCode', 'pcaNumber', 'locationLotA', 'locationLotB', 'unitConstructedA', 'unitConstructedB', 'platePoleNumber', 'isCenterBetweenLots', 'isOutsidePropertyLine', 'isVertical', 'isAnchorRodCentered', 'isAlleyArmParallel', 'poleErectionDate', 'dateInspected', 'remarks', 'photoDriveId', 'photoUrl', 'photoLocalPath', 'inspectedBy', 'updatedAt']
+  FinalInspections: ['id', 'poleId', 'poleNumber', 'batchId', 'siteCode', 'pcaNumber', 'locationLotA', 'locationLotB', 'unitConstructedA', 'unitConstructedB', 'platePoleNumber', 'isCenterBetweenLots', 'isOutsidePropertyLine', 'isVertical', 'isAnchorRodCentered', 'isAlleyArmParallel', 'poleErectionDate', 'dateInspected', 'remarks', 'photoDriveId', 'photoUrl', 'photoLocalPath', 'inspectedBy', 'updatedAt'],
+  PoleAudits: ['id', 'poleId', 'poleNumber', 'batchId', 'siteCode', 'pcaNumber', 'locationLotA', 'locationLotB', 'unitConstructedA', 'unitConstructedB', 'platePoleNumber', 'isCenterBetweenLots', 'isOutsidePropertyLine', 'isVertical', 'isAnchorRodCentered', 'isAlleyArmParallel', 'poleErectionDate', 'dateInspected', 'remarks', 'photoDriveId', 'photoUrl', 'photoLocalPath', 'inspectedBy', 'updatedAt']
 };
 
 function doGet() {
@@ -68,7 +72,13 @@ function doPost(e) {
         result = apiAddProjectSite(token, p.siteCode, p.siteName, p.location);
         break;
       case 'addBatch':
-        result = apiAddBatch(token, p.projectId, p.batchSuffix, p.pcasRaw, p.assignedPcoId);
+        result = apiAddBatch(token, p.projectId, p.batchSuffix, p.assignedPeId, p.assignedPcoId, p.assignedPco2Id);
+        break;
+      case 'linkPcasToBatch':
+        result = apiLinkPcasToBatch(token, p.batchId, p.pcasRaw);
+        break;
+      case 'updateBatchTeam':
+        result = apiUpdateBatchTeam(token, p.batchId, p.assignedPeId, p.assignedPcoId, p.assignedPco2Id);
         break;
       case 'savePole':
         result = apiSavePole(token, p);
@@ -78,6 +88,9 @@ function doPost(e) {
         break;
       case 'updateIssueStatus':
         result = apiUpdateIssueStatus(token, p.issueId, p.newStatus, p.resolutionNotes);
+        break;
+      case 'savePoleAudit':
+        result = apiSavePoleAudit(token, p);
         break;
       case 'createAccount':
         result = apiCreateAccount(token, p);
@@ -103,12 +116,13 @@ function getSpreadsheet_() {
   const ss = SpreadsheetApp.openById(CONFIG.SPREADSHEET_ID);
   Object.keys(HEADERS).forEach(function (tabName) {
     let sheet = ss.getSheetByName(tabName);
+    const expectedHeader = HEADERS[tabName];
     if (!sheet) {
       sheet = ss.insertSheet(tabName);
-      sheet.getRange(1, 1, 1, HEADERS[tabName].length).setValues([HEADERS[tabName]]);
+      sheet.getRange(1, 1, 1, expectedHeader.length).setValues([expectedHeader]);
       sheet.setFrozenRows(1);
-    } else if (sheet.getLastRow() === 0) {
-      sheet.getRange(1, 1, 1, HEADERS[tabName].length).setValues([HEADERS[tabName]]);
+    } else if (sheet.getLastRow() === 0 || sheet.getLastColumn() < expectedHeader.length) {
+      sheet.getRange(1, 1, 1, expectedHeader.length).setValues([expectedHeader]);
       sheet.setFrozenRows(1);
     }
   });
@@ -375,7 +389,7 @@ function apiCreateInitialAdmin(fullName, username, email, password) {
     throw new Error('Provide full name, username (3+ chars), and password (6+ chars).');
   }
   const hashed = hashPassword_(password);
-  const allModules = 'DASHBOARD,PWG_PROJECTS,PCO_FIELD_UPDATES,CAMERA_DRIVE_UPLOAD,ISSUE_MONITORING,FINAL_INSPECTION,ACCOUNT_MANAGEMENT';
+  const allModules = 'DASHBOARD,PWG_PROJECTS,PCO_FIELD_UPDATES,CAMERA_DRIVE_UPLOAD,ISSUE_MONITORING,FINAL_INSPECTION,POLE_AUDIT,ACCOUNT_MANAGEMENT';
   const admin = {
     id: 'USR-ADMIN-' + Date.now(),
     username: username.trim().toLowerCase(),
@@ -405,9 +419,12 @@ function apiLogin(identifier, password) {
   if (user.active !== 'true') throw new Error('Account is deactivated.');
 
   const modules = (user.modulesCsv || '').split(',').map(function (m) { return m.trim(); });
-  const portalAllowed = user.role === 'ADMIN' || user.role === 'PWG_ENGINEER' || modules.indexOf('PWG_PROJECTS') >= 0 || modules.indexOf('ACCOUNT_MANAGEMENT') >= 0;
+  const portalAllowed = ['ADMIN', 'PWG_ENGINEER', 'SPE', 'PE'].indexOf(user.role) >= 0 ||
+    modules.indexOf('PWG_PROJECTS') >= 0 ||
+    modules.indexOf('POLE_AUDIT') >= 0 ||
+    modules.indexOf('ACCOUNT_MANAGEMENT') >= 0;
   if (!portalAllowed) {
-    throw new Error('Web Portal is restricted to Admin and PWG Engineer accounts. PCO inspectors should use the Android app.');
+    throw new Error('Web Portal is restricted to Admin, PWG Engineer, SPE, and PE accounts. PCO inspectors should use the Android app.');
   }
   if (!verifyPassword_(password, user.passwordSalt, user.passwordHash)) {
     throw new Error('Incorrect password.');
@@ -430,6 +447,7 @@ function apiGetWorkspace(token) {
   const fieldUpdates = readTable_(ss, CONFIG.TABS.FIELD_UPDATES);
   const issues = readTable_(ss, CONFIG.TABS.ISSUES);
   const finalInspections = readTable_(ss, CONFIG.TABS.FINAL_INSPECTIONS);
+  const poleAudits = readTable_(ss, CONFIG.TABS.POLE_AUDITS);
 
   return {
     currentUser: sanitizeUserForClient_(ctx.user),
@@ -441,7 +459,8 @@ function apiGetWorkspace(token) {
     poles: poles,
     fieldUpdates: fieldUpdates,
     issues: issues,
-    finalInspections: finalInspections
+    finalInspections: finalInspections,
+    poleAudits: poleAudits
   };
 }
 
@@ -464,7 +483,23 @@ function apiAddProjectSite(token, siteCode, siteName, location) {
   return obj;
 }
 
-function apiAddBatch(token, projectId, batchSuffix, pcasRaw, assignedPcoId) {
+function resolveBatchTeam_(users, assignedPeId, assignedPcoId, assignedPco2Id) {
+  const activeUsers = users.filter(function (u) { return u.active === 'true'; });
+  const pe = activeUsers.find(function (u) { return u.id === assignedPeId; }) || null;
+  const pco1 = activeUsers.find(function (u) { return u.id === assignedPcoId; }) || null;
+  const pco2 = assignedPco2Id ? (activeUsers.find(function (u) { return u.id === assignedPco2Id; }) || null) : null;
+
+  const hasEligiblePe = activeUsers.some(function (u) { return ['ADMIN', 'PWG_ENGINEER', 'SPE', 'PE'].indexOf(u.role) >= 0; });
+  const hasEligiblePco = activeUsers.some(function (u) {
+    return u.role === 'PCO_INSPECTOR' || (u.modulesCsv || '').indexOf('PCO_FIELD_UPDATES') >= 0;
+  });
+  if (hasEligiblePe && !pe) throw new Error('Assign 1 required PE (Project / Site Engineer).');
+  if (hasEligiblePco && !pco1) throw new Error('Assign 1 required PCO (PCO 1).');
+  if (pco1 && pco2 && pco1.id === pco2.id) throw new Error('Optional PCO 2 must be different from required PCO 1.');
+  return { pe: pe, pco1: pco1, pco2: pco2 };
+}
+
+function apiAddBatch(token, projectId, batchSuffix, assignedPeId, assignedPcoId, assignedPco2Id) {
   const ctx = requireSession_(token, 'PWG_PROJECTS');
   const projects = readTable_(ctx.ss, CONFIG.TABS.PROJECTS);
   const project = projects.find(function (p) { return p.id === projectId; });
@@ -474,27 +509,65 @@ function apiAddBatch(token, projectId, batchSuffix, pcasRaw, assignedPcoId) {
   if (!suffix) throw new Error('Batch number suffix is required.');
   const batchNumber = suffix.indexOf(project.siteCode + '-') === 0 ? suffix : project.siteCode + '-' + suffix;
 
-  const pcas = String(pcasRaw || '').split(/[,;\n]/).map(function (s) { return s.trim().toUpperCase(); }).filter(Boolean);
-  if (pcas.length === 0) throw new Error('Add at least one PCA Number.');
-
   const users = readTable_(ctx.ss, CONFIG.TABS.USERS);
-  const pco = users.find(function (u) { return u.id === assignedPcoId; });
+  const team = resolveBatchTeam_(users, assignedPeId, assignedPcoId, assignedPco2Id);
 
   const obj = {
     id: 'BATCH-' + Date.now(),
     projectId: project.id,
     siteCode: project.siteCode,
     batchNumber: batchNumber,
-    pcaNumbersCsv: pcas.join(','),
-    assignedPcoId: pco ? pco.id : '',
-    assignedPcoName: pco ? pco.fullName : '',
+    pcaNumbersCsv: '',
+    assignedPcoId: team.pco1 ? team.pco1.id : '',
+    assignedPcoName: team.pco1 ? team.pco1.fullName : '',
     meralcoStartDate: '',
     status: 'ACTIVE',
     createdBy: ctx.user.fullName,
-    createdAt: nowFormatted_()
+    createdAt: nowFormatted_(),
+    assignedPeId: team.pe ? team.pe.id : '',
+    assignedPeName: team.pe ? team.pe.fullName : '',
+    assignedPco2Id: team.pco2 ? team.pco2.id : '',
+    assignedPco2Name: team.pco2 ? team.pco2.fullName : ''
   };
   appendRowObj_(ctx.ss, CONFIG.TABS.BATCHES, obj);
   return obj;
+}
+
+function apiLinkPcasToBatch(token, batchId, pcasRaw) {
+  const ctx = requireSession_(token, 'PWG_PROJECTS');
+  const batches = readTable_(ctx.ss, CONFIG.TABS.BATCHES);
+  const batch = batches.find(function (b) { return b.id === batchId; });
+  if (!batch) throw new Error('Select an existing Batch first.');
+
+  const newPcas = String(pcasRaw || '').split(/[,;\n]/).map(function (s) { return s.trim().toUpperCase(); }).filter(Boolean);
+  if (newPcas.length === 0) throw new Error('Enter at least one PCA Number to link.');
+
+  const existingPcas = (batch.pcaNumbersCsv || '').split(',').map(function (s) { return s.trim().toUpperCase(); }).filter(Boolean);
+  const merged = [];
+  existingPcas.concat(newPcas).forEach(function (pca) {
+    if (merged.indexOf(pca) < 0) merged.push(pca);
+  });
+  batch.pcaNumbersCsv = merged.join(',');
+  updateRowObj_(ctx.ss, CONFIG.TABS.BATCHES, batch._rowIndex, batch);
+  return { batchNumber: batch.batchNumber, pcaNumbers: merged, addedCount: merged.length - existingPcas.length };
+}
+
+function apiUpdateBatchTeam(token, batchId, assignedPeId, assignedPcoId, assignedPco2Id) {
+  const ctx = requireSession_(token, 'PWG_PROJECTS');
+  const batches = readTable_(ctx.ss, CONFIG.TABS.BATCHES);
+  const batch = batches.find(function (b) { return b.id === batchId; });
+  if (!batch) throw new Error('Batch not found.');
+
+  const users = readTable_(ctx.ss, CONFIG.TABS.USERS);
+  const team = resolveBatchTeam_(users, assignedPeId, assignedPcoId, assignedPco2Id);
+  batch.assignedPeId = team.pe ? team.pe.id : '';
+  batch.assignedPeName = team.pe ? team.pe.fullName : '';
+  batch.assignedPcoId = team.pco1 ? team.pco1.id : '';
+  batch.assignedPcoName = team.pco1 ? team.pco1.fullName : '';
+  batch.assignedPco2Id = team.pco2 ? team.pco2.id : '';
+  batch.assignedPco2Name = team.pco2 ? team.pco2.fullName : '';
+  updateRowObj_(ctx.ss, CONFIG.TABS.BATCHES, batch._rowIndex, batch);
+  return batch;
 }
 
 function apiSavePole(token, payload) {
@@ -507,10 +580,12 @@ function apiSavePole(token, payload) {
   let driveId = '';
   let driveUrl = '';
   if (payload.imageBase64 && payload.imageMimeType) {
+    const allowedMimes = ['image/jpeg', 'image/png', 'image/webp'];
+    const mime = allowedMimes.indexOf(payload.imageMimeType) >= 0 ? payload.imageMimeType : 'image/jpeg';
     const folder = DriveApp.getFolderById(CONFIG.DRIVE_FOLDER_ID);
     const bytes = Utilities.base64Decode(payload.imageBase64);
     const safeName = 'PWG_REF_' + poleNo.replace(/[^A-Za-z0-9_-]/g, '_') + '_' + Date.now() + '.jpg';
-    const blob = Utilities.newBlob(bytes, payload.imageMimeType, safeName);
+    const blob = Utilities.newBlob(bytes, mime, safeName);
     const file = folder.createFile(blob);
     driveId = file.getId();
     driveUrl = file.getUrl();
@@ -519,6 +594,14 @@ function apiSavePole(token, payload) {
   const batches = readTable_(ctx.ss, CONFIG.TABS.BATCHES);
   const batch = batches.find(function (b) { return b.id === payload.batchId; });
   if (!batch) throw new Error('Batch not found.');
+
+  // Auto-link PCA onto batch if not already listed
+  const batchPcas = (batch.pcaNumbersCsv || '').split(',').map(function (s) { return s.trim().toUpperCase(); }).filter(Boolean);
+  if (batchPcas.indexOf(pca) < 0) {
+    batchPcas.push(pca);
+    batch.pcaNumbersCsv = batchPcas.join(',');
+    updateRowObj_(ctx.ss, CONFIG.TABS.BATCHES, batch._rowIndex, batch);
+  }
 
   const poles = readTable_(ctx.ss, CONFIG.TABS.POLES);
   const existing = payload.id ? poles.find(function (p) { return p.id === payload.id; }) : null;
@@ -559,18 +642,21 @@ function apiBulkImportPoles(token, batchId, csvText) {
   if (!batch) throw new Error('Select a valid Batch.');
 
   const lines = String(csvText || '').split(/\r?\n/).map(function (l) { return l.trim(); }).filter(Boolean);
-  const defaultPca = (batch.pcaNumbersCsv || '').split(',')[0] || '';
+  const existingPcas = (batch.pcaNumbersCsv || '').split(',').map(function (s) { return s.trim().toUpperCase(); }).filter(Boolean);
+  const defaultPca = existingPcas[0] || '';
   const now = nowFormatted_();
   let added = 0;
+  const discoveredPcas = existingPcas.slice();
 
   lines.forEach(function (line, idx) {
     const delim = line.indexOf('\t') >= 0 ? '\t' : ',';
     const cols = line.split(delim).map(function (c) { return c.trim().replace(/^"|"$/g, ''); });
-    if (idx === 0 && cols[0] && cols[0].toLowerCase().indexOf('pole') >= 0) return;
+    if (idx === 0 && ((cols[0] && cols[0].toLowerCase().indexOf('pca') >= 0) || (cols[1] && cols[1].toLowerCase().indexOf('pole') >= 0))) return;
     if (cols.length < 2) return;
     const pca = (cols[0] || defaultPca).toUpperCase();
     const poleNo = (cols[1] || '').toUpperCase();
     if (!poleNo) return;
+    if (pca && discoveredPcas.indexOf(pca) < 0) discoveredPcas.push(pca);
     const typeRaw = (cols[4] || 'PRIMARY').toUpperCase();
     const poleType = typeRaw.indexOf('SEC') === 0 ? 'SECONDARY' : typeRaw.indexOf('STUB') === 0 ? 'STUB' : 'PRIMARY';
     const yesFn = function (v) { return /^(y|yes|true|with)$/i.test(String(v || '').trim()); };
@@ -597,7 +683,83 @@ function apiBulkImportPoles(token, batchId, csvText) {
     });
     added++;
   });
+
+  if (discoveredPcas.length > existingPcas.length) {
+    batch.pcaNumbersCsv = discoveredPcas.join(',');
+    updateRowObj_(ctx.ss, CONFIG.TABS.BATCHES, batch._rowIndex, batch);
+  }
   return { importedCount: added };
+}
+
+// ==================== PWG POLE AUDIT (SAME REV: 2022Jan25 FORMAT) ====================
+
+function apiSavePoleAudit(token, payload) {
+  const ctx = requireSession_(token, 'POLE_AUDIT');
+  const poles = readTable_(ctx.ss, CONFIG.TABS.POLES);
+  const pole = poles.find(function (p) { return p.id === payload.poleId; });
+  if (!pole) throw new Error('Select a valid pole to audit.');
+
+  const batches = readTable_(ctx.ss, CONFIG.TABS.BATCHES);
+  const batch = batches.find(function (b) { return b.id === pole.batchId; });
+  const audits = readTable_(ctx.ss, CONFIG.TABS.POLE_AUDITS);
+  const existing = audits.find(function (a) { return a.poleId === pole.id; }) || null;
+
+  let driveId = existing ? existing.photoDriveId : '';
+  let driveUrl = existing ? existing.photoUrl : '';
+  if (payload.imageBase64 && payload.imageMimeType) {
+    const allowedMimes = ['image/jpeg', 'image/png', 'image/webp'];
+    const mime = allowedMimes.indexOf(payload.imageMimeType) >= 0 ? payload.imageMimeType : 'image/jpeg';
+    const folder = DriveApp.getFolderById(CONFIG.DRIVE_FOLDER_ID);
+    const bytes = Utilities.base64Decode(payload.imageBase64);
+    const safeName = 'PWG_AUDIT_' + pole.poleNumber.replace(/[^A-Za-z0-9_-]/g, '_') + '_' + Date.now() + '.jpg';
+    const blob = Utilities.newBlob(bytes, mime, safeName);
+    const file = folder.createFile(blob);
+    driveId = file.getId();
+    driveUrl = file.getUrl();
+  }
+
+  const normCheck = function (v, allowNa) {
+    const s = String(v || '').trim().toUpperCase();
+    if (s === 'Y' || s === 'YES') return 'Y';
+    if (s === 'N' || s === 'NO') return 'N';
+    if (allowNa && (s === 'N/A' || s === 'NA')) return 'N/A';
+    return '';
+  };
+
+  const todayStr = Utilities.formatDate(new Date(), Session.getScriptTimeZone() || 'Asia/Manila', 'yyyy-MM-dd');
+  const obj = {
+    id: existing ? existing.id : 'AUD-' + Date.now(),
+    poleId: pole.id,
+    poleNumber: pole.poleNumber,
+    batchId: pole.batchId,
+    siteCode: batch ? batch.siteCode : '',
+    pcaNumber: pole.pcaNumber,
+    locationLotA: pole.locationLotA,
+    locationLotB: pole.locationLotB,
+    unitConstructedA: String(payload.unitConstructedA || '').trim(),
+    unitConstructedB: String(payload.unitConstructedB || '').trim(),
+    platePoleNumber: String(payload.platePoleNumber || '').trim() || pole.poleNumber,
+    isCenterBetweenLots: normCheck(payload.isCenterBetweenLots, false),
+    isOutsidePropertyLine: normCheck(payload.isOutsidePropertyLine, false),
+    isVertical: normCheck(payload.isVertical, false),
+    isAnchorRodCentered: normCheck(payload.isAnchorRodCentered, true),
+    isAlleyArmParallel: normCheck(payload.isAlleyArmParallel, true),
+    poleErectionDate: String(payload.poleErectionDate || '').trim(),
+    dateInspected: String(payload.dateInspected || '').trim() || todayStr,
+    remarks: String(payload.remarks || '').trim(),
+    photoDriveId: driveId,
+    photoUrl: driveUrl,
+    photoLocalPath: existing ? existing.photoLocalPath : '',
+    inspectedBy: ctx.user.fullName,
+    updatedAt: nowFormatted_()
+  };
+
+  if (existing) {
+    updateRowObj_(ctx.ss, CONFIG.TABS.POLE_AUDITS, existing._rowIndex, obj);
+  } else {
+    appendRowObj_(ctx.ss, CONFIG.TABS.POLE_AUDITS, obj);
+  }
+  return obj;
 }
 
 // ==================== ISSUE MONITORING RESOLUTION ====================
@@ -629,6 +791,7 @@ function apiCreateAccount(token, payload) {
   const password = String(payload.password || '');
   const role = String(payload.role || 'PCO_INSPECTOR');
 
+  if (VALID_ROLES.indexOf(role) < 0) throw new Error('Invalid role: ' + role);
   if (!fullName || username.length < 3 || password.length < 6) {
     throw new Error('Enter full name, username (3+ chars), and password (6+ chars).');
   }
@@ -657,6 +820,7 @@ function apiCreateAccount(token, payload) {
 
 function apiUpdateAccountAccess(token, userId, role, active, modulesList, newPassword) {
   const ctx = requireSession_(token, 'ACCOUNT_MANAGEMENT');
+  if (VALID_ROLES.indexOf(role) < 0) throw new Error('Invalid role: ' + role);
   const users = readTable_(ctx.ss, CONFIG.TABS.USERS);
   const target = users.find(function (u) { return u.id === userId; });
   if (!target) throw new Error('User not found.');

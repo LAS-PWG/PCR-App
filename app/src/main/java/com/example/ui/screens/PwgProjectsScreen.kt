@@ -1,6 +1,10 @@
 package com.example.ui.screens
 
+import android.content.ClipData
+import android.content.ClipboardManager
+import android.content.Context
 import android.net.Uri
+import android.widget.Toast
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
@@ -34,8 +38,9 @@ fun PwgProjectsScreen(
     onSelectProject: (String?) -> Unit,
     onSelectBatch: (String?) -> Unit,
     onAddSite: (code: String, name: String, location: String) -> Unit,
-    onAddBatch: (projectId: String, suffix: String, pcasRaw: String, pcoId: String) -> Unit,
-    onUpdateBatch: (batchId: String, pcasRaw: String, pcoId: String) -> Unit,
+    onAddBatch: (projectId: String, suffix: String, peId: String, pco1Id: String, pco2Id: String) -> Unit,
+    onLinkPcas: (batchId: String, pcasRaw: String) -> Unit,
+    onUpdateBatchTeam: (batchId: String, peId: String, pco1Id: String, pco2Id: String) -> Unit,
     onSavePole: (
         existingId: String?,
         projectId: String,
@@ -55,6 +60,9 @@ fun PwgProjectsScreen(
 ) {
     val context = LocalContext.current
     val ws = uiState.workspace
+    val peUsers = remember(ws.users) {
+        ws.users.filter { it.active && (it.role.isSiteEngineerRole() || it.role == AppRole.ADMIN) }
+    }
     val pcoUsers = remember(ws.users) {
         ws.users.filter { it.active && (it.role == AppRole.PCO_INSPECTOR || it.hasModule(AppModule.PCO_FIELD_UPDATES)) }
     }
@@ -70,7 +78,8 @@ fun PwgProjectsScreen(
 
     var showAddSiteDialog by remember { mutableStateOf(false) }
     var showAddBatchDialog by remember { mutableStateOf(false) }
-    var editingBatch by remember { mutableStateOf<ProjectBatch?>(null) }
+    var linkingPcaBatch by remember { mutableStateOf<ProjectBatch?>(null) }
+    var editingBatchTeam by remember { mutableStateOf<ProjectBatch?>(null) }
     var showPoleDialog by remember { mutableStateOf(false) }
     var editingPole by remember { mutableStateOf<PoleSpec?>(null) }
     var showCsvDialog by remember { mutableStateOf(false) }
@@ -242,26 +251,33 @@ fun PwgProjectsScreen(
                             modifier = Modifier.padding(14.dp),
                             verticalArrangement = Arrangement.spacedBy(8.dp)
                         ) {
+                            Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                Text("Batch ${selectedBatch.batchNumber}", style = MaterialTheme.typography.titleMedium)
+                                Text(
+                                    selectedBatch.assignmentSummary,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.primary
+                                )
+                            }
                             Row(
                                 modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.SpaceBetween,
-                                verticalAlignment = Alignment.CenterVertically
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
                             ) {
-                                Column {
-                                    Text("Batch ${selectedBatch.batchNumber}", style = MaterialTheme.typography.titleMedium)
-                                    Text(
-                                        "Assigned PCO: ${selectedBatch.assignedPcoName.ifBlank { "Unassigned" }}",
-                                        style = MaterialTheme.typography.bodySmall,
-                                        color = MaterialTheme.colorScheme.primary
-                                    )
+                                FilledTonalButton(
+                                    onClick = { linkingPcaBatch = selectedBatch },
+                                    modifier = Modifier.weight(1f).heightIn(min = 42.dp).testTag("pwg_link_pca_btn")
+                                ) {
+                                    Icon(Icons.Filled.AddLink, contentDescription = null, modifier = Modifier.size(16.dp))
+                                    Spacer(Modifier.width(4.dp))
+                                    Text("Link PCA")
                                 }
                                 OutlinedButton(
-                                    onClick = { editingBatch = selectedBatch },
-                                    modifier = Modifier.heightIn(min = 42.dp)
+                                    onClick = { editingBatchTeam = selectedBatch },
+                                    modifier = Modifier.weight(1f).heightIn(min = 42.dp).testTag("pwg_edit_team_btn")
                                 ) {
-                                    Icon(Icons.Filled.Edit, contentDescription = null, modifier = Modifier.size(16.dp))
+                                    Icon(Icons.Filled.Groups, contentDescription = null, modifier = Modifier.size(16.dp))
                                     Spacer(Modifier.width(4.dp))
-                                    Text("PCAs / PCO")
+                                    Text("Edit Team")
                                 }
                             }
                             LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -345,24 +361,37 @@ fun PwgProjectsScreen(
     if (showAddBatchDialog && selectedProject != null) {
         AddBatchDialog(
             site = selectedProject,
+            peUsers = peUsers,
             pcoUsers = pcoUsers,
-            onConfirm = { suffix, pcas, pcoId ->
-                onAddBatch(selectedProject.id, suffix, pcas, pcoId)
+            onConfirm = { suffix, peId, pco1Id, pco2Id ->
+                onAddBatch(selectedProject.id, suffix, peId, pco1Id, pco2Id)
                 showAddBatchDialog = false
             },
             onDismiss = { showAddBatchDialog = false }
         )
     }
 
-    editingBatch?.let { batch ->
-        EditBatchDialog(
+    linkingPcaBatch?.let { batch ->
+        LinkPcaDialog(
             batch = batch,
-            pcoUsers = pcoUsers,
-            onConfirm = { pcas, pcoId ->
-                onUpdateBatch(batch.id, pcas, pcoId)
-                editingBatch = null
+            onConfirm = { newPcas ->
+                onLinkPcas(batch.id, newPcas)
+                linkingPcaBatch = null
             },
-            onDismiss = { editingBatch = null }
+            onDismiss = { linkingPcaBatch = null }
+        )
+    }
+
+    editingBatchTeam?.let { batch ->
+        EditBatchTeamDialog(
+            batch = batch,
+            peUsers = peUsers,
+            pcoUsers = pcoUsers,
+            onConfirm = { peId, pco1Id, pco2Id ->
+                onUpdateBatchTeam(batch.id, peId, pco1Id, pco2Id)
+                editingBatchTeam = null
+            },
+            onDismiss = { editingBatchTeam = null }
         )
     }
 
@@ -533,19 +562,24 @@ private fun AddProjectSiteDialog(
 @Composable
 private fun AddBatchDialog(
     site: ProjectSite,
+    peUsers: List<UserAccount>,
     pcoUsers: List<UserAccount>,
-    onConfirm: (String, String, String) -> Unit,
+    onConfirm: (suffix: String, peId: String, pco1Id: String, pco2Id: String) -> Unit,
     onDismiss: () -> Unit
 ) {
     var suffix by remember { mutableStateOf("1") }
-    var pcas by remember { mutableStateOf("") }
-    var selectedPcoId by remember { mutableStateOf(pcoUsers.firstOrNull()?.id.orEmpty()) }
+    var selectedPeId by remember { mutableStateOf(peUsers.firstOrNull()?.id.orEmpty()) }
+    var selectedPco1Id by remember { mutableStateOf(pcoUsers.firstOrNull()?.id.orEmpty()) }
+    var selectedPco2Id by remember { mutableStateOf("") }
 
     AlertDialog(
         onDismissRequest = onDismiss,
         title = { Text("New Batch for ${site.siteCode}") },
         text = {
-            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            Column(
+                modifier = Modifier.verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
                 OutlinedTextField(
                     value = suffix,
                     onValueChange = { suffix = it },
@@ -554,36 +588,71 @@ private fun AddBatchDialog(
                     singleLine = true,
                     modifier = Modifier.fillMaxWidth().testTag("batch_suffix_input")
                 )
-                OutlinedTextField(
-                    value = pcas,
-                    onValueChange = { pcas = it },
-                    label = { Text("Linked PCA Numbers (comma-separated)") },
-                    placeholder = { Text("e.g. PCA-2026-01, PCA-2026-02") },
-                    minLines = 2,
-                    modifier = Modifier.fillMaxWidth().testTag("batch_pcas_input")
+                Text(
+                    "PCAs are linked separately after creating the batch so new PCAs can be added anytime.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
-                Text("Assign PCO Site Inspector", style = MaterialTheme.typography.labelLarge)
-                if (pcoUsers.isEmpty()) {
-                    Text(
-                        "No PCO accounts yet. You can create PCO 1 & PCO 2 in Accounts and assign later.",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
+
+                Text("1. Required PE (Project / Site Engineer)", style = MaterialTheme.typography.labelLarge)
+                if (peUsers.isEmpty()) {
+                    Text("No PE / SPE / PWG Engineer accounts found yet.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 } else {
-                    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                        peUsers.forEach { pe ->
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                modifier = Modifier.fillMaxWidth().clickable { selectedPeId = pe.id }
+                            ) {
+                                RadioButton(selected = selectedPeId == pe.id, onClick = { selectedPeId = pe.id })
+                                Text("${pe.fullName} (${pe.role.shortLabel})", style = MaterialTheme.typography.bodyMedium)
+                            }
+                        }
+                    }
+                }
+
+                Text("2. Required PCO (Primary PCO 1)", style = MaterialTheme.typography.labelLarge)
+                if (pcoUsers.isEmpty()) {
+                    Text("No PCO accounts yet. Create PCO accounts in Users tab.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                } else {
+                    Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
                         pcoUsers.forEach { pco ->
                             Row(
                                 verticalAlignment = Alignment.CenterVertically,
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .clickable { selectedPcoId = pco.id }
+                                modifier = Modifier.fillMaxWidth().clickable {
+                                    selectedPco1Id = pco.id
+                                    if (selectedPco2Id == pco.id) selectedPco2Id = ""
+                                }
                             ) {
                                 RadioButton(
-                                    selected = selectedPcoId == pco.id,
-                                    onClick = { selectedPcoId = pco.id }
+                                    selected = selectedPco1Id == pco.id,
+                                    onClick = {
+                                        selectedPco1Id = pco.id
+                                        if (selectedPco2Id == pco.id) selectedPco2Id = ""
+                                    }
                                 )
                                 Text("${pco.fullName} (${pco.role.shortLabel})", style = MaterialTheme.typography.bodyMedium)
                             }
+                        }
+                    }
+                }
+
+                Text("3. Additional PCO (Optional PCO 2)", style = MaterialTheme.typography.labelLarge)
+                Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        modifier = Modifier.fillMaxWidth().clickable { selectedPco2Id = "" }
+                    ) {
+                        RadioButton(selected = selectedPco2Id.isBlank(), onClick = { selectedPco2Id = "" })
+                        Text("None (Optional)", style = MaterialTheme.typography.bodyMedium)
+                    }
+                    pcoUsers.filter { it.id != selectedPco1Id }.forEach { pco ->
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            modifier = Modifier.fillMaxWidth().clickable { selectedPco2Id = pco.id }
+                        ) {
+                            RadioButton(selected = selectedPco2Id == pco.id, onClick = { selectedPco2Id = pco.id })
+                            Text("${pco.fullName} (${pco.role.shortLabel})", style = MaterialTheme.typography.bodyMedium)
                         }
                     }
                 }
@@ -591,7 +660,7 @@ private fun AddBatchDialog(
         },
         confirmButton = {
             Button(
-                onClick = { onConfirm(suffix, pcas, selectedPcoId) },
+                onClick = { onConfirm(suffix, selectedPeId, selectedPco1Id, selectedPco2Id) },
                 modifier = Modifier.testTag("confirm_new_batch_btn")
             ) { Text("Create Batch") }
         },
@@ -600,42 +669,116 @@ private fun AddBatchDialog(
 }
 
 @Composable
-private fun EditBatchDialog(
+private fun LinkPcaDialog(
     batch: ProjectBatch,
-    pcoUsers: List<UserAccount>,
-    onConfirm: (String, String) -> Unit,
+    onConfirm: (newPcasRaw: String) -> Unit,
     onDismiss: () -> Unit
 ) {
-    var pcas by remember { mutableStateOf(batch.pcaNumbers.joinToString(", ")) }
-    var selectedPcoId by remember { mutableStateOf(batch.assignedPcoId) }
+    var newPcas by remember { mutableStateOf("") }
 
     AlertDialog(
         onDismissRequest = onDismiss,
-        title = { Text("Edit Batch ${batch.batchNumber}") },
+        title = { Text("Link PCA(s) to ${batch.batchNumber}") },
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                OutlinedTextField(
-                    value = pcas,
-                    onValueChange = { pcas = it },
-                    label = { Text("Linked PCA Numbers (comma-separated)") },
-                    minLines = 2,
-                    modifier = Modifier.fillMaxWidth()
+                Text(
+                    text = if (batch.pcaNumbers.isEmpty()) {
+                        "Currently linked PCAs: None"
+                    } else {
+                        "Currently linked PCAs: ${batch.pcaNumbers.joinToString(", ")}"
+                    },
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
-                Text("Assigned PCO Inspector", style = MaterialTheme.typography.labelLarge)
+                OutlinedTextField(
+                    value = newPcas,
+                    onValueChange = { newPcas = it },
+                    label = { Text("New PCA Number(s) to Append") },
+                    placeholder = { Text("e.g. PCA-2026-003, PCA-2026-004") },
+                    minLines = 2,
+                    modifier = Modifier.fillMaxWidth().testTag("link_pca_input")
+                )
+            }
+        },
+        confirmButton = {
+            Button(
+                onClick = { onConfirm(newPcas) },
+                modifier = Modifier.testTag("confirm_link_pca_btn")
+            ) { Text("Link PCA(s)") }
+        },
+        dismissButton = { TextButton(onClick = onDismiss) { Text("Cancel") } }
+    )
+}
+
+@Composable
+private fun EditBatchTeamDialog(
+    batch: ProjectBatch,
+    peUsers: List<UserAccount>,
+    pcoUsers: List<UserAccount>,
+    onConfirm: (peId: String, pco1Id: String, pco2Id: String) -> Unit,
+    onDismiss: () -> Unit
+) {
+    var selectedPeId by remember { mutableStateOf(batch.assignedPeId) }
+    var selectedPco1Id by remember { mutableStateOf(batch.assignedPcoId) }
+    var selectedPco2Id by remember { mutableStateOf(batch.assignedPco2Id) }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("Edit Team • ${batch.batchNumber}") },
+        text = {
+            Column(
+                modifier = Modifier.verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                Text("1. Required PE", style = MaterialTheme.typography.labelLarge)
+                peUsers.forEach { pe ->
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        modifier = Modifier.fillMaxWidth().clickable { selectedPeId = pe.id }
+                    ) {
+                        RadioButton(selected = selectedPeId == pe.id, onClick = { selectedPeId = pe.id })
+                        Text("${pe.fullName} (${pe.role.shortLabel})", style = MaterialTheme.typography.bodyMedium)
+                    }
+                }
+                Text("2. Required PCO (PCO 1)", style = MaterialTheme.typography.labelLarge)
                 pcoUsers.forEach { pco ->
                     Row(
                         verticalAlignment = Alignment.CenterVertically,
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .clickable { selectedPcoId = pco.id }
+                        modifier = Modifier.fillMaxWidth().clickable {
+                            selectedPco1Id = pco.id
+                            if (selectedPco2Id == pco.id) selectedPco2Id = ""
+                        }
                     ) {
-                        RadioButton(selected = selectedPcoId == pco.id, onClick = { selectedPcoId = pco.id })
+                        RadioButton(
+                            selected = selectedPco1Id == pco.id,
+                            onClick = {
+                                selectedPco1Id = pco.id
+                                if (selectedPco2Id == pco.id) selectedPco2Id = ""
+                            }
+                        )
+                        Text("${pco.fullName} (${pco.role.shortLabel})", style = MaterialTheme.typography.bodyMedium)
+                    }
+                }
+                Text("3. Additional PCO (Optional PCO 2)", style = MaterialTheme.typography.labelLarge)
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    modifier = Modifier.fillMaxWidth().clickable { selectedPco2Id = "" }
+                ) {
+                    RadioButton(selected = selectedPco2Id.isBlank(), onClick = { selectedPco2Id = "" })
+                    Text("None (Optional)", style = MaterialTheme.typography.bodyMedium)
+                }
+                pcoUsers.filter { it.id != selectedPco1Id }.forEach { pco ->
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        modifier = Modifier.fillMaxWidth().clickable { selectedPco2Id = pco.id }
+                    ) {
+                        RadioButton(selected = selectedPco2Id == pco.id, onClick = { selectedPco2Id = pco.id })
                         Text("${pco.fullName} (${pco.role.shortLabel})", style = MaterialTheme.typography.bodyMedium)
                     }
                 }
             }
         },
-        confirmButton = { Button(onClick = { onConfirm(pcas, selectedPcoId) }) { Text("Save Batch") } },
+        confirmButton = { Button(onClick = { onConfirm(selectedPeId, selectedPco1Id, selectedPco2Id) }) { Text("Save Team") } },
         dismissButton = { TextButton(onClick = onDismiss) { Text("Cancel") } }
     )
 }
@@ -802,17 +945,31 @@ private fun BulkCsvImportDialog(
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 Text(
-                    "Paste CSV/Excel rows or pick a .csv file.\nColumns: PCA, PoleNo, LotA, LotB, Type(Primary/Secondary/Stub), Guying(Y/N), AlleyArm(Y/N), Transformer(Y/N)",
+                    "Paste CSV/Excel rows or pick a .csv file.\nRequired headers: PCA,PoleNo,LotA,LotB,Type,Guying,AlleyArm,Transformer",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
-                OutlinedButton(
-                    onClick = { fileLauncher.launch(arrayOf("text/*", "text/csv", "application/vnd.ms-excel")) },
-                    modifier = Modifier.fillMaxWidth().heightIn(min = 46.dp)
-                ) {
-                    Icon(Icons.Filled.FolderOpen, contentDescription = null)
-                    Spacer(Modifier.width(8.dp))
-                    Text("Choose .CSV File")
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+                    OutlinedButton(
+                        onClick = {
+                            val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+                            cm.setPrimaryClip(ClipData.newPlainText("Required Headers", "PCA,PoleNo,LotA,LotB,Type,Guying,AlleyArm,Transformer"))
+                            Toast.makeText(context, "Required headers copied!", Toast.LENGTH_SHORT).show()
+                        },
+                        modifier = Modifier.weight(1f).heightIn(min = 46.dp).testTag("copy_required_headers_btn")
+                    ) {
+                        Icon(Icons.Filled.ContentCopy, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Spacer(Modifier.width(4.dp))
+                        Text("Copy Headers", maxLines = 1)
+                    }
+                    OutlinedButton(
+                        onClick = { fileLauncher.launch(arrayOf("text/*", "text/csv", "application/vnd.ms-excel")) },
+                        modifier = Modifier.weight(1f).heightIn(min = 46.dp)
+                    ) {
+                        Icon(Icons.Filled.FolderOpen, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Spacer(Modifier.width(4.dp))
+                        Text("Choose CSV", maxLines = 1)
+                    }
                 }
                 OutlinedTextField(
                     value = csvText,

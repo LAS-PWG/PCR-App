@@ -17,7 +17,8 @@ object GoogleSheetsMapper {
     val BATCHES_HEADER = listOf(
         "id", "projectId", "siteCode", "batchNumber", "pcaNumbersCsv",
         "assignedPcoId", "assignedPcoName", "meralcoStartDate", "status",
-        "createdBy", "createdAt"
+        "createdBy", "createdAt", "assignedPeId", "assignedPeName",
+        "assignedPco2Id", "assignedPco2Name"
     )
 
     val POLES_HEADER = listOf(
@@ -134,7 +135,9 @@ object GoogleSheetsMapper {
                 b.id, b.projectId, safeCell(b.siteCode), safeCell(b.batchNumber),
                 b.pcaNumbers.joinToString(",") { safeCell(it) },
                 b.assignedPcoId, safeCell(b.assignedPcoName), b.meralcoStartDate,
-                b.status, safeCell(b.createdBy), b.createdAt
+                b.status, safeCell(b.createdBy), b.createdAt,
+                b.assignedPeId, safeCell(b.assignedPeName),
+                b.assignedPco2Id, safeCell(b.assignedPco2Name)
             )
         }
 
@@ -154,7 +157,11 @@ object GoogleSheetsMapper {
                 meralcoStartDate = readCell(row, 7),
                 status = readCell(row, 8).ifBlank { "ACTIVE" },
                 createdBy = readCell(row, 9),
-                createdAt = readCell(row, 10)
+                createdAt = readCell(row, 10),
+                assignedPeId = readCell(row, 11),
+                assignedPeName = readCell(row, 12),
+                assignedPco2Id = readCell(row, 13),
+                assignedPco2Name = readCell(row, 14)
             )
         }
 
@@ -336,7 +343,8 @@ object GoogleSheetsMapper {
         for ((index, line) in lines.withIndex()) {
             val delimiter = if (line.contains("\t")) "\t" else ","
             val cols = line.split(delimiter).map { it.trim().trim('"') }
-            if (index == 0 && cols.firstOrNull()?.contains("pole", ignoreCase = true) == true) {
+            if (index == 0 && (cols.firstOrNull()?.contains("pca", ignoreCase = true) == true ||
+                    cols.getOrNull(1)?.contains("pole", ignoreCase = true) == true)) {
                 continue
             }
             if (cols.size < 2) continue

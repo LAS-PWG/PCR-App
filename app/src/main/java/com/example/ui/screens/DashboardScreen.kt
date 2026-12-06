@@ -253,6 +253,14 @@ fun DashboardScreen(
                         modifier = Modifier.weight(1f).testTag("dash_action_final")
                     )
                 }
+                if (user.hasModule(AppModule.POLE_AUDIT)) {
+                    QuickActionTile(
+                        label = "Pole Audit",
+                        icon = Icons.Filled.Rule,
+                        onClick = { onNavigateTab(NavTab.POLE_AUDIT) },
+                        modifier = Modifier.weight(1f).testTag("dash_action_audit")
+                    )
+                }
             }
         }
 
@@ -362,22 +370,20 @@ fun DashboardScreen(
                                 containerColor = if (batch.meralcoStartDate.isNotBlank()) MaterialTheme.colorScheme.tertiaryContainer else MaterialTheme.colorScheme.secondaryContainer
                             )
                         }
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.SpaceBetween
-                        ) {
+                        Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
                             Text(
-                                text = "PCAs: ${batch.pcaNumbers.joinToString(", ").ifBlank { "None" }}",
+                                text = "PCAs: ${batch.pcaNumbers.joinToString(", ").ifBlank { "None linked yet" }}",
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                modifier = Modifier.weight(1f),
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis
                             )
                             Text(
-                                text = "PCO: ${batch.assignedPcoName.ifBlank { "Unassigned" }}",
+                                text = batch.assignmentSummary,
                                 style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.primary
+                                color = MaterialTheme.colorScheme.primary,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
                             )
                         }
                         LinearProgressIndicator(

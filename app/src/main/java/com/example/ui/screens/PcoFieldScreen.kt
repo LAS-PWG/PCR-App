@@ -61,7 +61,7 @@ fun PcoFieldScreen(
     var showOnlyAssigned by remember { mutableStateOf(user.role == AppRole.PCO_INSPECTOR) }
     val availableBatches = remember(ws.batches, showOnlyAssigned, user.id) {
         if (showOnlyAssigned) {
-            val assigned = ws.batches.filter { it.assignedPcoId == user.id }
+            val assigned = ws.batches.filter { it.isUserAssigned(user.id) }
             assigned.ifEmpty { ws.batches }
         } else ws.batches
     }

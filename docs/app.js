@@ -3,6 +3,8 @@
 
 const APPS_SCRIPT_API_URL = 'https://script.google.com/macros/s/AKfycbwK0yBhXR1h6BAMHEu8stk75g1JVggzZ8t7lYOkBIFJXizsmZ0H7kSSjy47Sj22PxiIYA/exec';
 
+const REQUIRED_BULK_HEADERS = 'PCA,PoleNo,LotA,LotB,Type,Guying,AlleyArm,Transformer';
+
 const ALL_MODULES = [
   { id: 'DASHBOARD', label: 'Command Overview' },
   { id: 'PWG_PROJECTS', label: 'PWG Project & PCA Setup' },
@@ -10,15 +12,22 @@ const ALL_MODULES = [
   { id: 'CAMERA_DRIVE_UPLOAD', label: 'Camera & Drive Upload' },
   { id: 'ISSUE_MONITORING', label: 'Issue Monitoring' },
   { id: 'FINAL_INSPECTION', label: 'Final Inspection Report' },
+  { id: 'POLE_AUDIT', label: 'PWG Pole Audit' },
   { id: 'ACCOUNT_MANAGEMENT', label: 'Admin Accounts & Access' }
 ];
 
+const SITE_ENGINEER_MODULES = ['DASHBOARD', 'PWG_PROJECTS', 'ISSUE_MONITORING', 'FINAL_INSPECTION', 'POLE_AUDIT'];
+
 const ROLE_DEFAULTS = {
   ADMIN: ALL_MODULES.map(m => m.id),
-  PWG_ENGINEER: ['DASHBOARD', 'PWG_PROJECTS', 'ISSUE_MONITORING', 'FINAL_INSPECTION'],
+  PWG_ENGINEER: SITE_ENGINEER_MODULES,
+  SPE: SITE_ENGINEER_MODULES,
+  PE: SITE_ENGINEER_MODULES,
   PCO_INSPECTOR: ['DASHBOARD', 'PCO_FIELD_UPDATES', 'CAMERA_DRIVE_UPLOAD', 'ISSUE_MONITORING', 'FINAL_INSPECTION'],
   VIEWER: ['DASHBOARD', 'ISSUE_MONITORING', 'FINAL_INSPECTION']
 };
+
+const ALL_TABS = ['overview', 'pwg', 'issues', 'report', 'audit', 'accounts', 'downloads'];
 
 // Keep session token strictly in memory (never stored in localStorage/sessionStorage)
 let sessionToken = null;
@@ -245,15 +254,17 @@ function logout() {
   document.getElementById('authSection').classList.remove('hidden');
   document.getElementById('mainRibbon').classList.add('hidden');
   ['headerUserLabel', 'syncBtn', 'logoutBtn'].forEach(id => document.getElementById(id).classList.add('hidden'));
-  ['overview', 'pwg', 'issues', 'report', 'accounts', 'downloads'].forEach(t => {
-    document.getElementById('tab-' + t).classList.add('hidden');
+  ALL_TABS.forEach(t => {
+    const node = document.getElementById('tab-' + t);
+    if (node) node.classList.add('hidden');
   });
   document.getElementById('authPassword').value = '';
 }
 
 function switchTab(tab) {
-  ['overview', 'pwg', 'issues', 'report', 'accounts', 'downloads'].forEach(t => {
-    document.getElementById('tab-' + t).classList.toggle('hidden', t !== tab);
+  ALL_TABS.forEach(t => {
+    const node = document.getElementById('tab-' + t);
+    if (node) node.classList.toggle('hidden', t !== tab);
   });
   document.querySelectorAll('.ribbon-tab').forEach(btn => {
     btn.classList.toggle('active', btn.getAttribute('data-tab') === tab);
@@ -279,6 +290,7 @@ function renderAll() {
   const u = workspace.currentUser;
   const hasMod = m => u.role === 'ADMIN' || (u.modules || []).includes(m);
   document.querySelector('[data-tab="pwg"]').classList.toggle('hidden', !hasMod('PWG_PROJECTS'));
+  document.querySelector('[data-tab="audit"]').classList.toggle('hidden', !hasMod('POLE_AUDIT'));
   document.querySelector('[data-tab="accounts"]').classList.toggle('hidden', !hasMod('ACCOUNT_MANAGEMENT'));
 
   const sheetUrl = 'https://docs.google.com/spreadsheets/d/' + workspace.spreadsheetId + '/edit';
@@ -296,6 +308,7 @@ function renderAll() {
   renderPolesTable();
   renderIssuesTable();
   renderReportTable();
+  onAuditBatchChange();
   renderAccountsTable();
 }
 
@@ -304,11 +317,12 @@ function renderKpis() {
   grid.textContent = '';
   const openIssues = workspace.issues.filter(i => i.status !== 'RESOLVED').length;
   const finalDone = workspace.finalInspections.filter(f => f.dateInspected).length;
+  const auditDone = (workspace.poleAudits || []).filter(a => a.dateInspected).length;
   [
     ['Project Sites', workspace.projects.length, workspace.batches.length + ' active batches'],
     ['Registered Poles', workspace.poles.length, workspace.fieldUpdates.length + ' PCO updates'],
     ['Open Field Issues', openIssues, workspace.issues.length + ' total reported'],
-    ['Final Inspections', finalDone, 'Rev: 2022Jan25']
+    ['Final / PWG Audits', `${finalDone} / ${auditDone}`, 'Rev: 2022Jan25']
   ].forEach(([label, val, sub]) => {
     const card = el('div', { className: 'card', style: 'margin-bottom:0;' });
     card.appendChild(el('div', { className: 'kpi-label' }, label));
@@ -318,38 +332,122 @@ function renderKpis() {
   });
 }
 
+function formatBatchTeam(b) {
+  const parts = [];
+  parts.push('PE: ' + (b.assignedPeName || 'Unassigned'));
+  parts.push('PCO 1: ' + (b.assignedPcoName || 'Unassigned'));
+  if (b.assignedPco2Name) parts.push('PCO 2: ' + b.assignedPco2Name);
+  return parts.join(' • ');
+}
+
 function renderOverviewBatches() {
   const tbl = document.getElementById('overviewBatchTable');
   tbl.textContent = '';
   const head = el('tr');
-  ['Batch No', 'Site', 'Linked PCAs', 'Assigned PCO', 'Meralco Day 1', 'Poles'].forEach(h => head.appendChild(el('th', null, h)));
+  ['Batch No', 'Site', 'Linked PCAs', 'Assigned Team (PE / PCO 1 / PCO 2)', 'Meralco Day 1', 'Poles'].forEach(h => head.appendChild(el('th', null, h)));
   tbl.appendChild(head);
   workspace.batches.forEach(b => {
     const tr = el('tr');
     const count = workspace.poles.filter(p => p.batchId === b.id).length;
     tr.appendChild(el('td', { className: 'mono' }, b.batchNumber));
     tr.appendChild(el('td', null, b.siteCode));
-    tr.appendChild(el('td', null, (b.pcaNumbers || []).join(', ')));
-    tr.appendChild(el('td', null, b.assignedPcoName || 'Unassigned'));
+    tr.appendChild(el('td', null, (b.pcaNumbers || []).join(', ') || 'None linked yet'));
+    tr.appendChild(el('td', null, formatBatchTeam(b)));
     tr.appendChild(el('td', null, b.meralcoStartDate || 'Untagged'));
     tr.appendChild(el('td', { className: 'mono' }, count));
     tbl.appendChild(tr);
   });
 }
 
+function getEligiblePeUsers() {
+  return (workspace.users || []).filter(u => u.active && ['ADMIN', 'PWG_ENGINEER', 'SPE', 'PE'].includes(u.role));
+}
+
+function getEligiblePcoUsers() {
+  return (workspace.users || []).filter(u => u.active && (u.role === 'PCO_INSPECTOR' || (u.modules || []).includes('PCO_FIELD_UPDATES')));
+}
+
+function syncOptionalPcoOptions() {
+  const pco1Id = document.getElementById('batchPcoSelect').value;
+  const sel2 = document.getElementById('batchPco2Select');
+  const prev = sel2.value;
+  sel2.textContent = '';
+  sel2.appendChild(el('option', { value: '' }, 'None (Optional PCO 2)'));
+  getEligiblePcoUsers().filter(u => u.id !== pco1Id).forEach(u => {
+    sel2.appendChild(el('option', { value: u.id }, `${u.fullName} (${u.role})`));
+  });
+  if (prev && prev !== pco1Id && Array.from(sel2.options).some(o => o.value === prev)) {
+    sel2.value = prev;
+  }
+}
+
+function syncEditOptionalPcoOptions() {
+  const pco1Id = document.getElementById('editBatchPcoSelect').value;
+  const sel2 = document.getElementById('editBatchPco2Select');
+  const prev = sel2.value;
+  sel2.textContent = '';
+  sel2.appendChild(el('option', { value: '' }, 'None (Optional PCO 2)'));
+  getEligiblePcoUsers().filter(u => u.id !== pco1Id).forEach(u => {
+    sel2.appendChild(el('option', { value: u.id }, `${u.fullName} (${u.role})`));
+  });
+  if (prev && prev !== pco1Id && Array.from(sel2.options).some(o => o.value === prev)) {
+    sel2.value = prev;
+  }
+}
+
+function updateLinkPcaBatchHint() {
+  const batchId = document.getElementById('linkPcaBatchSelect').value;
+  const b = (workspace.batches || []).find(x => x.id === batchId);
+  const hint = document.getElementById('linkPcaExistingHint');
+  if (!hint) return;
+  if (!b) {
+    hint.textContent = 'Create a batch first to link PCAs.';
+  } else {
+    hint.textContent = 'Currently linked PCAs: ' + ((b.pcaNumbers && b.pcaNumbers.length) ? b.pcaNumbers.join(', ') : 'None yet');
+  }
+}
+
+function populateEditTeamForBatch() {
+  const batchId = document.getElementById('teamBatchSelect').value;
+  const b = (workspace.batches || []).find(x => x.id === batchId);
+  if (!b) return;
+  document.getElementById('editBatchPeSelect').value = b.assignedPeId || '';
+  document.getElementById('editBatchPcoSelect').value = b.assignedPcoId || '';
+  syncEditOptionalPcoOptions();
+  document.getElementById('editBatchPco2Select').value = b.assignedPco2Id || '';
+}
+
 function populateSelects() {
   const fill = (id, items, labelFn) => {
     const sel = document.getElementById(id);
+    if (!sel) return;
     const prev = sel.value;
     sel.textContent = '';
     items.forEach(item => sel.appendChild(el('option', { value: item.id }, labelFn(item))));
     if (prev && items.some(i => i.id === prev)) sel.value = prev;
   };
+  const peUsers = getEligiblePeUsers();
+  const pcoUsers = getEligiblePcoUsers();
+  const peChoices = peUsers.length ? peUsers : [{ id: '', fullName: 'No PE/SPE/PWG Engineer yet', role: '' }];
+  const pcoChoices = pcoUsers.length ? pcoUsers : [{ id: '', fullName: 'No PCO Inspector yet', role: '' }];
+
   fill('batchSiteSelect', workspace.projects, p => p.siteCode + ' — ' + p.siteName);
-  fill('batchPcoSelect', [{ id: '', fullName: 'Unassigned' }].concat(workspace.users.filter(u => u.active)), u => u.fullName);
+  fill('batchPeSelect', peChoices, u => u.role ? `${u.fullName} (${u.role})` : u.fullName);
+  fill('batchPcoSelect', pcoChoices, u => u.role ? `${u.fullName} (${u.role})` : u.fullName);
+  syncOptionalPcoOptions();
+
+  fill('linkPcaBatchSelect', workspace.batches, b => b.batchNumber + ' (' + b.siteCode + ')');
+  updateLinkPcaBatchHint();
+
+  fill('teamBatchSelect', workspace.batches, b => b.batchNumber + ' (' + b.siteCode + ')');
+  fill('editBatchPeSelect', [{ id: '', fullName: '— Select Required PE —', role: '' }].concat(peUsers), u => u.role ? `${u.fullName} (${u.role})` : u.fullName);
+  fill('editBatchPcoSelect', [{ id: '', fullName: '— Select Required PCO 1 —', role: '' }].concat(pcoUsers), u => u.role ? `${u.fullName} (${u.role})` : u.fullName);
+  populateEditTeamForBatch();
+
   fill('poleBatchSelect', workspace.batches, b => b.batchNumber + ' (' + b.siteCode + ')');
   fill('bulkBatchSelect', workspace.batches, b => b.batchNumber + ' (' + b.siteCode + ')');
   fill('reportBatchFilter', [{ id: '', batchNumber: 'All Batches' }].concat(workspace.batches), b => b.batchNumber);
+  fill('auditBatchFilter', [{ id: '', batchNumber: 'All Batches' }].concat(workspace.batches), b => b.batchNumber);
 }
 
 function renderPolesTable() {
@@ -415,16 +513,16 @@ function renderIssuesTable() {
   });
 }
 
-function renderReportTable() {
-  const batchId = document.getElementById('reportBatchFilter').value;
+function renderRev2022Table(tableId, batchId, recordsList, dateHHeader) {
   const poles = workspace.poles.filter(p => !batchId || p.batchId === batchId);
-  const tbl = document.getElementById('finalReportTable');
+  const tbl = document.getElementById(tableId);
+  if (!tbl) return;
   tbl.textContent = '';
   const head = el('tr');
-  ['No.', 'A-B/L', 'B-B/L', 'Unit A', 'Unit B', 'A: Plate No', 'B: Center', 'C: Outside', 'D: Vertical', 'E: Anchor', 'F: Alley', 'G: Erection', 'H: Inspected', 'Remarks', 'Photo'].forEach(h => head.appendChild(el('th', null, h)));
+  ['No.', 'A-B/L', 'B-B/L', 'Unit A', 'Unit B', 'A: Plate No', 'B: Center', 'C: Outside', 'D: Vertical', 'E: Anchor', 'F: Alley', 'G: Erection', dateHHeader, 'Remarks', 'Photo'].forEach(h => head.appendChild(el('th', null, h)));
   tbl.appendChild(head);
   poles.forEach((p, idx) => {
-    const rec = workspace.finalInspections.find(f => f.poleId === p.id) || {};
+    const rec = (recordsList || []).find(f => f.poleId === p.id) || {};
     const tr = el('tr');
     [
       idx + 1, p.locationLotA, p.locationLotB || '—',
@@ -439,6 +537,50 @@ function renderReportTable() {
     tr.appendChild(phTd);
     tbl.appendChild(tr);
   });
+}
+
+function renderReportTable() {
+  const batchId = document.getElementById('reportBatchFilter').value;
+  renderRev2022Table('finalReportTable', batchId, workspace.finalInspections || [], 'H: Inspected');
+}
+
+function onAuditBatchChange() {
+  if (!workspace) return;
+  const batchId = document.getElementById('auditBatchFilter').value;
+  const poles = workspace.poles.filter(p => !batchId || p.batchId === batchId);
+  const sel = document.getElementById('auditPoleSelect');
+  const prev = sel.value;
+  sel.textContent = '';
+  if (poles.length === 0) {
+    sel.appendChild(el('option', { value: '' }, 'No poles in selected batch'));
+  } else {
+    poles.forEach(p => {
+      sel.appendChild(el('option', { value: p.id }, `${p.poleNumber} • ${p.pcaNumber} (${p.locationLotA}${p.locationLotB ? ' / ' + p.locationLotB : ''})`));
+    });
+    if (prev && poles.some(p => p.id === prev)) sel.value = prev;
+  }
+  loadPoleIntoAuditForm();
+  renderRev2022Table('poleAuditTable', batchId, workspace.poleAudits || [], 'H: Audited');
+}
+
+function loadPoleIntoAuditForm() {
+  if (!workspace) return;
+  const poleId = document.getElementById('auditPoleSelect').value;
+  const pole = workspace.poles.find(p => p.id === poleId);
+  const rec = (workspace.poleAudits || []).find(a => a.poleId === poleId) || {};
+  const today = new Date().toISOString().slice(0, 10);
+  document.getElementById('auditUnitA').value = rec.unitConstructedA || '';
+  document.getElementById('auditUnitB').value = rec.unitConstructedB || '';
+  document.getElementById('auditPlateNo').value = rec.platePoleNumber || (pole ? pole.poleNumber : '');
+  document.getElementById('auditCheckB').value = rec.isCenterBetweenLots || '';
+  document.getElementById('auditCheckC').value = rec.isOutsidePropertyLine || '';
+  document.getElementById('auditCheckD').value = rec.isVertical || '';
+  document.getElementById('auditCheckE').value = rec.isAnchorRodCentered || (pole && pole.hasGuying !== 'true' ? 'N/A' : '');
+  document.getElementById('auditCheckF').value = rec.isAlleyArmParallel || (pole && pole.hasAlleyArm !== 'true' ? 'N/A' : '');
+  document.getElementById('auditErectionDate').value = rec.poleErectionDate || '';
+  document.getElementById('auditInspectedDate').value = rec.dateInspected || today;
+  document.getElementById('auditRemarks').value = rec.remarks || '';
+  document.getElementById('auditPhotoFile').value = '';
 }
 
 function renderAccountsTable() {
@@ -478,10 +620,37 @@ async function submitAddBatch() {
     await callApi('addBatch', {
       projectId: document.getElementById('batchSiteSelect').value,
       batchSuffix: document.getElementById('batchSuffix').value,
-      pcasRaw: document.getElementById('batchPcas').value,
-      assignedPcoId: document.getElementById('batchPcoSelect').value
+      assignedPeId: document.getElementById('batchPeSelect').value,
+      assignedPcoId: document.getElementById('batchPcoSelect').value,
+      assignedPco2Id: document.getElementById('batchPco2Select').value
     });
-    showToast('Batch created');
+    showToast('Batch created. Link PCAs in Step 3.');
+    document.getElementById('batchSuffix').value = '';
+    await refreshWorkspace();
+  } catch (e) { showToast(e.message, true); }
+}
+
+async function submitLinkPcas() {
+  try {
+    const res = await callApi('linkPcasToBatch', {
+      batchId: document.getElementById('linkPcaBatchSelect').value,
+      pcasRaw: document.getElementById('linkPcaInput').value
+    });
+    showToast(`Linked ${res.addedCount} new PCA(s) to ${res.batchNumber}`);
+    document.getElementById('linkPcaInput').value = '';
+    await refreshWorkspace();
+  } catch (e) { showToast(e.message, true); }
+}
+
+async function submitUpdateBatchTeam() {
+  try {
+    await callApi('updateBatchTeam', {
+      batchId: document.getElementById('teamBatchSelect').value,
+      assignedPeId: document.getElementById('editBatchPeSelect').value,
+      assignedPcoId: document.getElementById('editBatchPcoSelect').value,
+      assignedPco2Id: document.getElementById('editBatchPco2Select').value
+    });
+    showToast('Batch team updated');
     await refreshWorkspace();
   } catch (e) { showToast(e.message, true); }
 }
@@ -522,16 +691,113 @@ function submitSavePole() {
   }
 }
 
+async function copyBulkHeaders() {
+  try {
+    if (navigator.clipboard && navigator.clipboard.writeText) {
+      await navigator.clipboard.writeText(REQUIRED_BULK_HEADERS);
+    } else {
+      const tmp = document.createElement('textarea');
+      tmp.value = REQUIRED_BULK_HEADERS;
+      document.body.appendChild(tmp);
+      tmp.select();
+      document.execCommand('copy');
+      document.body.removeChild(tmp);
+    }
+    showToast('Required headers copied: ' + REQUIRED_BULK_HEADERS);
+  } catch (_) {
+    showToast('Copy failed. Headers: ' + REQUIRED_BULK_HEADERS, true);
+  }
+}
+
+function handleBulkFileSelect(input) {
+  const statusEl = document.getElementById('bulkFileStatus');
+  const file = input.files && input.files[0];
+  if (!file) {
+    if (statusEl) statusEl.textContent = '';
+    return;
+  }
+  if (file.size > 2 * 1024 * 1024) {
+    showToast('File too large (max 2 MB CSV/TSV/TXT).', true);
+    input.value = '';
+    if (statusEl) statusEl.textContent = '';
+    return;
+  }
+  const reader = new FileReader();
+  reader.onload = () => {
+    const content = String(reader.result || '').replace(/^\uFEFF/, '');
+    document.getElementById('bulkCsvText').value = content;
+    const lineCount = content.split(/\r?\n/).filter(l => l.trim()).length;
+    if (statusEl) statusEl.textContent = `Loaded "${file.name}" (${lineCount} lines ready to import).`;
+    showToast(`Loaded ${file.name} (${lineCount} lines)`);
+  };
+  reader.onerror = () => {
+    showToast('Could not read selected file.', true);
+  };
+  reader.readAsText(file);
+}
+
 async function submitBulkPoles() {
   try {
+    const csvText = document.getElementById('bulkCsvText').value;
+    if (!csvText.trim()) {
+      showToast('Upload a CSV/TSV file or paste pole rows first.', true);
+      return;
+    }
     const res = await callApi('bulkImportPoles', {
       batchId: document.getElementById('bulkBatchSelect').value,
-      csvText: document.getElementById('bulkCsvText').value
+      csvText
     });
     showToast('Imported ' + res.importedCount + ' poles');
     document.getElementById('bulkCsvText').value = '';
+    const fileInput = document.getElementById('bulkCsvFile');
+    if (fileInput) fileInput.value = '';
+    const statusEl = document.getElementById('bulkFileStatus');
+    if (statusEl) statusEl.textContent = '';
     await refreshWorkspace();
   } catch (e) { showToast(e.message, true); }
+}
+
+function submitPoleAudit() {
+  const poleId = document.getElementById('auditPoleSelect').value;
+  if (!poleId) {
+    showToast('Select a pole to audit.', true);
+    return;
+  }
+  const payload = {
+    poleId,
+    unitConstructedA: document.getElementById('auditUnitA').value,
+    unitConstructedB: document.getElementById('auditUnitB').value,
+    platePoleNumber: document.getElementById('auditPlateNo').value,
+    isCenterBetweenLots: document.getElementById('auditCheckB').value,
+    isOutsidePropertyLine: document.getElementById('auditCheckC').value,
+    isVertical: document.getElementById('auditCheckD').value,
+    isAnchorRodCentered: document.getElementById('auditCheckE').value,
+    isAlleyArmParallel: document.getElementById('auditCheckF').value,
+    poleErectionDate: document.getElementById('auditErectionDate').value,
+    dateInspected: document.getElementById('auditInspectedDate').value,
+    remarks: document.getElementById('auditRemarks').value
+  };
+  const send = async (p) => {
+    try {
+      await callApi('savePoleAudit', p);
+      showToast('PWG Pole Audit saved to PoleAudits sheet');
+      document.getElementById('auditPhotoFile').value = '';
+      await refreshWorkspace();
+    } catch (e) { showToast(e.message, true); }
+  };
+  const fileInput = document.getElementById('auditPhotoFile');
+  if (fileInput.files && fileInput.files[0]) {
+    const file = fileInput.files[0];
+    const reader = new FileReader();
+    reader.onload = () => {
+      payload.imageBase64 = String(reader.result).split(',')[1];
+      payload.imageMimeType = file.type || 'image/jpeg';
+      send(payload);
+    };
+    reader.readAsDataURL(file);
+  } else {
+    send(payload);
+  }
 }
 
 async function resolveIssuePrompt(issueId, poleNumber) {

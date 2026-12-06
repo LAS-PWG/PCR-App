@@ -14,6 +14,7 @@ object WorkspaceConfig {
     const val TAB_FIELD_UPDATES = "FieldUpdates"
     const val TAB_ISSUES = "Issues"
     const val TAB_FINAL_INSPECTIONS = "FinalInspections"
+    const val TAB_POLE_AUDITS = "PoleAudits"
 
     val ALL_TABS = listOf(
         TAB_USERS,
@@ -22,23 +23,30 @@ object WorkspaceConfig {
         TAB_POLES,
         TAB_FIELD_UPDATES,
         TAB_ISSUES,
-        TAB_FINAL_INSPECTIONS
+        TAB_FINAL_INSPECTIONS,
+        TAB_POLE_AUDITS
     )
 }
 
 enum class AppRole(val label: String, val shortLabel: String) {
     ADMIN("System Administrator", "Admin"),
     PWG_ENGINEER("PWG Engineer", "PWG Engr"),
+    SPE("Senior Project Engineer (SPE)", "SPE"),
+    PE("Project Engineer (PE)", "PE"),
     PCO_INSPECTOR("Pole Correction Officer", "PCO"),
     VIEWER("Read-Only Auditor", "Viewer");
 
+    fun isSiteEngineerRole(): Boolean =
+        this == PWG_ENGINEER || this == SPE || this == PE
+
     fun defaultModules(): Set<AppModule> = when (this) {
         ADMIN -> AppModule.entries.toSet()
-        PWG_ENGINEER -> setOf(
+        PWG_ENGINEER, SPE, PE -> setOf(
             AppModule.DASHBOARD,
             AppModule.PWG_PROJECTS,
             AppModule.ISSUE_MONITORING,
-            AppModule.FINAL_INSPECTION
+            AppModule.FINAL_INSPECTION,
+            AppModule.POLE_AUDIT
         )
         PCO_INSPECTOR -> setOf(
             AppModule.DASHBOARD,
@@ -57,11 +65,12 @@ enum class AppRole(val label: String, val shortLabel: String) {
 
 enum class AppModule(val label: String, val description: String) {
     DASHBOARD("Command Overview", "Live KPIs, batch progress, and Google Sync controls"),
-    PWG_PROJECTS("PWG Project & PCA Setup", "Create/edit sites, batches, PCAs, poles, reference images, and CSV bulk import"),
+    PWG_PROJECTS("PWG Project & PCA Setup", "Create/edit sites, batches, link PCAs, poles, reference images, and CSV bulk import"),
     PCO_FIELD_UPDATES("PCO Field Inspection", "Tag Meralco start dates and log multi-stage pole construction progress"),
     CAMERA_DRIVE_UPLOAD("Camera & Drive Upload", "Capture timestamped watermarked photos and upload to Google Drive"),
     ISSUE_MONITORING("Issue Monitoring", "Log field issues, track severity, and record PWG engineering resolutions"),
     FINAL_INSPECTION("Final Inspection Report", "Complete Rev 2022Jan25 per-pole checklists (A–H) and export reports"),
+    POLE_AUDIT("PWG Pole Audit", "Conduct independent PWG pole audits using the Rev 2022Jan25 format"),
     ACCOUNT_MANAGEMENT("Accounts & Access Control", "Manage users, access levels, and per-user modular permissions")
 }
 
@@ -99,14 +108,28 @@ data class ProjectBatch(
     val projectId: String,
     val siteCode: String,
     val batchNumber: String,
-    val pcaNumbers: List<String>,
+    val pcaNumbers: List<String> = emptyList(),
     val assignedPcoId: String = "",
     val assignedPcoName: String = "",
+    val assignedPeId: String = "",
+    val assignedPeName: String = "",
+    val assignedPco2Id: String = "",
+    val assignedPco2Name: String = "",
     val meralcoStartDate: String = "",
     val status: String = "ACTIVE",
     val createdBy: String = "",
     val createdAt: String = ""
-)
+) {
+    fun isUserAssigned(userId: String): Boolean =
+        userId.isNotBlank() && (assignedPeId == userId || assignedPcoId == userId || assignedPco2Id == userId)
+
+    val assignmentSummary: String
+        get() = buildList {
+            if (assignedPeName.isNotBlank()) add("PE: $assignedPeName")
+            if (assignedPcoName.isNotBlank()) add("PCO 1: $assignedPcoName")
+            if (assignedPco2Name.isNotBlank()) add("PCO 2: $assignedPco2Name")
+        }.joinToString(" • ").ifBlank { "Unassigned" }
+}
 
 enum class PoleType(val label: String) {
     PRIMARY("Primary"),
@@ -271,6 +294,7 @@ data class WorkspaceData(
     val fieldUpdates: List<FieldUpdate> = emptyList(),
     val issues: List<PoleIssue> = emptyList(),
     val finalInspections: List<FinalInspectionRecord> = emptyList(),
+    val poleAudits: List<FinalInspectionRecord> = emptyList(),
     val lastSyncedAt: String = "",
     val hasPendingSync: Boolean = false
 )

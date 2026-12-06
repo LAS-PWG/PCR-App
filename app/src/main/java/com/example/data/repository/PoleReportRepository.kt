@@ -130,6 +130,7 @@ class PoleReportRepository(
             val remoteUpdates = GoogleSheetsMapper.rowsToFieldUpdates(byTab[WorkspaceConfig.TAB_FIELD_UPDATES].orEmpty())
             val remoteIssues = GoogleSheetsMapper.rowsToIssues(byTab[WorkspaceConfig.TAB_ISSUES].orEmpty())
             val remoteFinal = GoogleSheetsMapper.rowsToFinalInspections(byTab[WorkspaceConfig.TAB_FINAL_INSPECTIONS].orEmpty())
+            val remoteAudits = GoogleSheetsMapper.rowsToFinalInspections(byTab[WorkspaceConfig.TAB_POLE_AUDITS].orEmpty())
 
             // If remote sheet is brand-new/empty while local already has bootstrap admin, push local up
             val remoteEmpty = remoteUsers.isEmpty() && remoteProjects.isEmpty() && remotePoles.isEmpty()
@@ -149,6 +150,7 @@ class PoleReportRepository(
                     fieldUpdates = remoteUpdates,
                     issues = remoteIssues,
                     finalInspections = remoteFinal,
+                    poleAudits = remoteAudits,
                     lastSyncedAt = PhotoWatermarkEngine.nowFormatted(),
                     hasPendingSync = false
                 )
@@ -183,7 +185,8 @@ class PoleReportRepository(
                 ValueRangeDto("${WorkspaceConfig.TAB_POLES}!A1", "ROWS", GoogleSheetsMapper.polesToRows(workspace.poles)),
                 ValueRangeDto("${WorkspaceConfig.TAB_FIELD_UPDATES}!A1", "ROWS", GoogleSheetsMapper.fieldUpdatesToRows(workspace.fieldUpdates)),
                 ValueRangeDto("${WorkspaceConfig.TAB_ISSUES}!A1", "ROWS", GoogleSheetsMapper.issuesToRows(workspace.issues)),
-                ValueRangeDto("${WorkspaceConfig.TAB_FINAL_INSPECTIONS}!A1", "ROWS", GoogleSheetsMapper.finalInspectionsToRows(workspace.finalInspections))
+                ValueRangeDto("${WorkspaceConfig.TAB_FINAL_INSPECTIONS}!A1", "ROWS", GoogleSheetsMapper.finalInspectionsToRows(workspace.finalInspections)),
+                ValueRangeDto("${WorkspaceConfig.TAB_POLE_AUDITS}!A1", "ROWS", GoogleSheetsMapper.finalInspectionsToRows(workspace.poleAudits))
             )
 
             val updateResp = networkClient.sheetsService.batchUpdateValues(
@@ -269,12 +272,17 @@ class PoleReportRepository(
             val res = uploadIfLocalPending(fin.photoLocalPath, fin.photoDriveId)
             if (res != null) fin.copy(photoDriveId = res.driveFileId, photoUrl = res.webViewLink) else fin
         }
+        val updatedAudits = current.poleAudits.map { aud ->
+            val res = uploadIfLocalPending(aud.photoLocalPath, aud.photoDriveId)
+            if (res != null) aud.copy(photoDriveId = res.driveFileId, photoUrl = res.webViewLink) else aud
+        }
 
         current = current.copy(
             poles = updatedPoles,
             fieldUpdates = updatedFieldUpdates,
             issues = updatedIssues,
-            finalInspections = updatedFinal
+            finalInspections = updatedFinal,
+            poleAudits = updatedAudits
         )
         localStore.saveWorkspace(current)
 

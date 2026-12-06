@@ -29,6 +29,7 @@ enum class NavTab(val route: String, val module: AppModule) {
     PCO_FIELD("pco_field", AppModule.PCO_FIELD_UPDATES),
     ISSUES("issues", AppModule.ISSUE_MONITORING),
     FINAL_REPORT("final_report", AppModule.FINAL_INSPECTION),
+    POLE_AUDIT("pole_audit", AppModule.POLE_AUDIT),
     ACCOUNTS("accounts", AppModule.ACCOUNT_MANAGEMENT)
 }
 
@@ -70,7 +71,8 @@ data class MainUiState(
             val u = workspace.fieldUpdates.count { it.photoLocalPath.isNotBlank() && it.photoDriveId.isBlank() }
             val i = workspace.issues.count { it.photoLocalPath.isNotBlank() && it.photoDriveId.isBlank() }
             val f = workspace.finalInspections.count { it.photoLocalPath.isNotBlank() && it.photoDriveId.isBlank() }
-            return p + u + i + f
+            val a = workspace.poleAudits.count { it.photoLocalPath.isNotBlank() && it.photoDriveId.isBlank() }
+            return p + u + i + f + a
         }
 
     val hasAnyPendingOfflineData: Boolean
@@ -641,11 +643,13 @@ class PoleReportViewModel(application: Application) : AndroidViewModel(applicati
     fun addProjectBatch(
         projectId: String,
         batchSuffix: String,
-        pcaNumbersRaw: String,
-        assignedPcoId: String
+        assignedPeId: String,
+        assignedPcoId: String,
+        assignedPco2Id: String
     ) {
         if (!requireModule(AppModule.PWG_PROJECTS)) return
-        val project = _uiState.value.workspace.projects.firstOrNull { it.id == projectId }
+        val wsNow = _uiState.value.workspace
+        val project = wsNow.projects.firstOrNull { it.id == projectId }
         if (project == null) {
             _uiState.update { it.copy(errorMessage = "Select a Project Site first.") }
             return
@@ -660,55 +664,122 @@ class PoleReportViewModel(application: Application) : AndroidViewModel(applicati
         } else {
             "${project.siteCode}-$cleanSuffix".uppercase()
         }
-        val pcas = pcaNumbersRaw.split(",", "\n", ";")
-            .map { it.trim().uppercase() }
-            .filter { it.isNotBlank() }
-            .distinct()
-        if (pcas.isEmpty()) {
-            _uiState.update { it.copy(errorMessage = "Add at least one PCA Number linked to this batch.") }
+        val activeUsers = wsNow.users.filter { it.active }
+        val pe = activeUsers.firstOrNull { it.id == assignedPeId }
+        val pco1 = activeUsers.firstOrNull { it.id == assignedPcoId }
+        val pco2 = activeUsers.firstOrNull { it.id == assignedPco2Id && assignedPco2Id.isNotBlank() }
+
+        val hasEligiblePe = activeUsers.any { it.role.isSiteEngineerRole() || it.role == AppRole.ADMIN }
+        val hasEligiblePco = activeUsers.any { it.role == AppRole.PCO_INSPECTOR || it.hasModule(AppModule.PCO_FIELD_UPDATES) }
+        if (hasEligiblePe && pe == null) {
+            _uiState.update { it.copy(errorMessage = "Assign 1 required PE (Project / Site Engineer) for this batch.") }
             return
         }
-        val pco = _uiState.value.workspace.users.firstOrNull { it.id == assignedPcoId }
+        if (hasEligiblePco && pco1 == null) {
+            _uiState.update { it.copy(errorMessage = "Assign 1 required PCO (PCO 1) for this batch.") }
+            return
+        }
+        if (pco2 != null && pco1 != null && pco2.id == pco1.id) {
+            _uiState.update { it.copy(errorMessage = "Optional PCO 2 must be different from required PCO 1.") }
+            return
+        }
+
         val user = _uiState.value.currentUser!!
         val batch = ProjectBatch(
             id = "BATCH-${System.currentTimeMillis()}",
             projectId = project.id,
             siteCode = project.siteCode,
             batchNumber = batchNumber,
-            pcaNumbers = pcas,
-            assignedPcoId = pco?.id.orEmpty(),
-            assignedPcoName = pco?.fullName.orEmpty(),
+            pcaNumbers = emptyList(),
+            assignedPeId = pe?.id.orEmpty(),
+            assignedPeName = pe?.fullName.orEmpty(),
+            assignedPcoId = pco1?.id.orEmpty(),
+            assignedPcoName = pco1?.fullName.orEmpty(),
+            assignedPco2Id = pco2?.id.orEmpty(),
+            assignedPco2Name = pco2?.fullName.orEmpty(),
             meralcoStartDate = "",
             status = "ACTIVE",
             createdBy = user.fullName,
             createdAt = PhotoWatermarkEngine.nowFormatted()
         )
-        mutateWorkspace("Batch $batchNumber added with ${pcas.size} PCA(s)") { ws ->
+        mutateWorkspace("Batch $batchNumber created. Link PCAs anytime via '+ Link PCA'.") { ws ->
             ws.copy(batches = ws.batches + batch)
         }
         _uiState.update { it.copy(selectedBatchId = batch.id) }
     }
 
-    fun updateBatchPcasAndPco(batchId: String, pcaNumbersRaw: String, assignedPcoId: String) {
+    fun linkPcasToBatch(batchId: String, newPcasRaw: String) {
         if (!requireModule(AppModule.PWG_PROJECTS)) return
-        val pcas = pcaNumbersRaw.split(",", "\n", ";")
+        val newPcas = newPcasRaw.split(",", "\n", ";")
             .map { it.trim().uppercase() }
             .filter { it.isNotBlank() }
             .distinct()
-        val pco = _uiState.value.workspace.users.firstOrNull { it.id == assignedPcoId }
-        mutateWorkspace("Batch updated") { ws ->
+        if (newPcas.isEmpty()) {
+            _uiState.update { it.copy(errorMessage = "Enter at least one PCA Number to link.") }
+            return
+        }
+        val batch = _uiState.value.workspace.batches.firstOrNull { it.id == batchId }
+        if (batch == null) {
+            _uiState.update { it.copy(errorMessage = "Select an existing Batch first.") }
+            return
+        }
+        val merged = (batch.pcaNumbers + newPcas).distinct()
+        val addedCount = merged.size - batch.pcaNumbers.size
+        mutateWorkspace(
+            if (addedCount > 0) "Linked $addedCount new PCA(s) to ${batch.batchNumber}"
+            else "PCA(s) already linked to ${batch.batchNumber}"
+        ) { ws ->
+            ws.copy(
+                batches = ws.batches.map { b ->
+                    if (b.id == batchId) b.copy(pcaNumbers = (b.pcaNumbers + newPcas).distinct()) else b
+                }
+            )
+        }
+    }
+
+    fun updateBatchTeam(
+        batchId: String,
+        assignedPeId: String,
+        assignedPcoId: String,
+        assignedPco2Id: String
+    ) {
+        if (!requireModule(AppModule.PWG_PROJECTS)) return
+        val activeUsers = _uiState.value.workspace.users.filter { it.active }
+        val pe = activeUsers.firstOrNull { it.id == assignedPeId }
+        val pco1 = activeUsers.firstOrNull { it.id == assignedPcoId }
+        val pco2 = activeUsers.firstOrNull { it.id == assignedPco2Id && assignedPco2Id.isNotBlank() }
+
+        val hasEligiblePe = activeUsers.any { it.role.isSiteEngineerRole() || it.role == AppRole.ADMIN }
+        val hasEligiblePco = activeUsers.any { it.role == AppRole.PCO_INSPECTOR || it.hasModule(AppModule.PCO_FIELD_UPDATES) }
+        if (hasEligiblePe && pe == null) {
+            _uiState.update { it.copy(errorMessage = "Select 1 required PE.") }
+            return
+        }
+        if (hasEligiblePco && pco1 == null) {
+            _uiState.update { it.copy(errorMessage = "Select 1 required PCO (PCO 1).") }
+            return
+        }
+        if (pco2 != null && pco1 != null && pco2.id == pco1.id) {
+            _uiState.update { it.copy(errorMessage = "Optional PCO 2 must be different from required PCO 1.") }
+            return
+        }
+
+        mutateWorkspace("Batch team updated") { ws ->
             ws.copy(
                 batches = ws.batches.map { b ->
                     if (b.id == batchId) {
                         b.copy(
-                            pcaNumbers = if (pcas.isNotEmpty()) pcas else b.pcaNumbers,
-                            assignedPcoId = pco?.id.orEmpty(),
-                            assignedPcoName = pco?.fullName.orEmpty()
+                            assignedPeId = pe?.id.orEmpty(),
+                            assignedPeName = pe?.fullName.orEmpty(),
+                            assignedPcoId = pco1?.id.orEmpty(),
+                            assignedPcoName = pco1?.fullName.orEmpty(),
+                            assignedPco2Id = pco2?.id.orEmpty(),
+                            assignedPco2Name = pco2?.fullName.orEmpty()
                         )
                     } else b
                 },
                 poles = ws.poles.map { p ->
-                    if (p.batchId == batchId && pco != null) p.copy(assignedPcoId = pco.id) else p
+                    if (p.batchId == batchId && pco1 != null) p.copy(assignedPcoId = pco1.id) else p
                 }
             )
         }
@@ -1156,13 +1227,108 @@ class PoleReportViewModel(application: Application) : AndroidViewModel(applicati
         }
     }
 
-    fun exportBatchInspectionCsv(batchId: String?): Pair<Uri, File>? {
+    // ==================== PWG POLE AUDIT (SAME FORMAT AS FINAL REPORT) ====================
+
+    fun savePoleAudit(
+        pole: PoleSpec,
+        batch: ProjectBatch?,
+        unitConstructedA: String,
+        unitConstructedB: String,
+        platePoleNumber: String,
+        isCenterBetweenLots: CheckMark,
+        isOutsidePropertyLine: CheckMark,
+        isVertical: CheckMark,
+        isAnchorRodCentered: CheckMark,
+        isAlleyArmParallel: CheckMark,
+        poleErectionDate: String,
+        dateInspected: String,
+        remarks: String,
+        capturedPhotoUri: Uri?
+    ) {
+        if (!requireModule(AppModule.POLE_AUDIT)) return
+        val user = _uiState.value.currentUser!!
+
+        viewModelScope.launch {
+            val existing = _uiState.value.workspace.poleAudits.firstOrNull { it.poleId == pole.id }
+            var localPath = existing?.photoLocalPath.orEmpty()
+            var driveId = existing?.photoDriveId.orEmpty()
+            var driveUrl = existing?.photoUrl.orEmpty()
+
+            if (capturedPhotoUri != null) {
+                _uiState.update { it.copy(isUploadingPhoto = true) }
+                val stamped = withContext(Dispatchers.IO) {
+                    PhotoWatermarkEngine.createWatermarkedPhoto(
+                        context = getApplication(),
+                        sourceUri = capturedPhotoUri,
+                        details = WatermarkDetails(
+                            poleNumber = platePoleNumber.ifBlank { pole.poleNumber },
+                            siteCode = batch?.siteCode ?: "SITE",
+                            batchNumber = batch?.batchNumber ?: "BATCH",
+                            pcaNumber = pole.pcaNumber,
+                            locationLabel = pole.locationSummary,
+                            tagTitle = "PWG POLE AUDIT",
+                            statusLabel = "AUDITED",
+                            inspectorName = user.fullName
+                        )
+                    )
+                }
+                if (stamped != null) {
+                    localPath = stamped.absolutePath
+                    if (shouldSyncOnlineNow()) {
+                        googleAccessToken?.takeIf { it.isNotBlank() }?.let { token ->
+                            repository.uploadPhotoToGoogleDrive(token, _uiState.value.workspace.driveFolderId, stamped)
+                                .onSuccess { res ->
+                                    driveId = res.driveFileId
+                                    driveUrl = res.webViewLink
+                                }
+                        }
+                    }
+                }
+                _uiState.update { it.copy(isUploadingPhoto = false) }
+            }
+
+            val record = FinalInspectionRecord(
+                id = existing?.id ?: "AUD-${System.currentTimeMillis()}",
+                poleId = pole.id,
+                poleNumber = pole.poleNumber,
+                batchId = pole.batchId,
+                siteCode = batch?.siteCode.orEmpty(),
+                pcaNumber = pole.pcaNumber,
+                locationLotA = pole.locationLotA,
+                locationLotB = pole.locationLotB,
+                unitConstructedA = unitConstructedA.trim(),
+                unitConstructedB = unitConstructedB.trim(),
+                platePoleNumber = platePoleNumber.trim().ifBlank { pole.poleNumber },
+                isCenterBetweenLots = isCenterBetweenLots,
+                isOutsidePropertyLine = isOutsidePropertyLine,
+                isVertical = isVertical,
+                isAnchorRodCentered = isAnchorRodCentered,
+                isAlleyArmParallel = isAlleyArmParallel,
+                poleErectionDate = poleErectionDate.trim(),
+                dateInspected = dateInspected.trim().ifBlank { PhotoWatermarkEngine.todayDateFormatted() },
+                remarks = remarks.trim(),
+                photoDriveId = driveId,
+                photoUrl = driveUrl,
+                photoLocalPath = localPath,
+                inspectedBy = user.fullName,
+                updatedAt = PhotoWatermarkEngine.nowFormatted()
+            )
+
+            mutateWorkspace("PWG Pole Audit saved for Pole ${pole.poleNumber}") { ws ->
+                val filtered = ws.poleAudits.filterNot { it.poleId == pole.id }
+                ws.copy(poleAudits = filtered + record)
+            }
+        }
+    }
+
+    fun exportBatchInspectionCsv(batchId: String?, isAudit: Boolean = false): Pair<Uri, File>? {
         val ws = _uiState.value.workspace
         val batch = ws.batches.firstOrNull { it.id == batchId }
         val project = batch?.let { b -> ws.projects.firstOrNull { it.id == b.projectId } }
         val polesForBatch = ws.poles.filter { batchId == null || it.batchId == batchId }
+        val sourceList = if (isAudit) ws.poleAudits else ws.finalInspections
         val records = polesForBatch.map { pole ->
-            ws.finalInspections.firstOrNull { it.poleId == pole.id } ?: FinalInspectionRecord(
+            sourceList.firstOrNull { it.poleId == pole.id } ?: FinalInspectionRecord(
                 id = "",
                 poleId = pole.id,
                 poleNumber = pole.poleNumber,
@@ -1174,7 +1340,14 @@ class PoleReportViewModel(application: Application) : AndroidViewModel(applicati
                 platePoleNumber = pole.poleNumber
             )
         }
-        return PhotoWatermarkEngine.exportFinalInspectionReportCsv(getApplication(), project, batch, records)
+        return PhotoWatermarkEngine.exportFinalInspectionReportCsv(
+            context = getApplication(),
+            project = project,
+            batch = batch,
+            records = records,
+            reportTitle = if (isAudit) "PWG Pole Audit Report" else "Pole Inspection Report",
+            filePrefix = if (isAudit) "PWG_Pole_Audit" else "Pole_Inspection_Report"
+        )
     }
 
     // ==================== ACCOUNT MANAGEMENT & MODULAR ACCESS ====================
