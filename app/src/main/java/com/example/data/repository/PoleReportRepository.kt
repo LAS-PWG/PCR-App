@@ -6,8 +6,10 @@ import com.example.data.local.LocalWorkspaceStore
 import com.example.data.local.PhotoWatermarkEngine
 import com.example.data.local.SavedSession
 import com.example.data.remote.*
+import com.example.domain.model.UserAccount
 import com.example.domain.model.WorkspaceConfig
 import com.example.domain.model.WorkspaceData
+import com.example.security.PasswordHasher
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import java.io.File
@@ -23,6 +25,12 @@ data class PendingSyncOutcome(
     val photosFailed: Int
 )
 
+data class AppsScriptLoginResult(
+    val token: String,
+    val user: UserAccount,
+    val workspace: WorkspaceData
+)
+
 class PoleReportRepository(
     private val context: Context,
     val dataUsageTracker: DailyDataUsageTracker = DailyDataUsageTracker(context),
@@ -31,6 +39,8 @@ class PoleReportRepository(
         dataUsageTracker.recordApiTransfer(tx, rx, isPhotoUpload = isPhoto, isSyncCall = isSync)
     }
 ) {
+    private val appsScriptClient = AppsScriptApiClient(networkClient.okHttpClient)
+
     suspend fun loadLocalWorkspace(): WorkspaceData = localStore.loadWorkspace()
 
     suspend fun saveLocalWorkspace(data: WorkspaceData) = localStore.saveWorkspace(data)
@@ -39,6 +49,8 @@ class PoleReportRepository(
 
     suspend fun saveActiveUserId(userId: String) = localStore.saveActiveUserId(userId)
 
+    suspend fun saveAppsScriptToken(token: String) = localStore.saveAppsScriptToken(token)
+
     suspend fun saveGoogleProfile(email: String, displayName: String) =
         localStore.saveGoogleProfile(email, displayName)
 
@@ -46,6 +58,146 @@ class PoleReportRepository(
         localStore.saveOfflineFilingMode(enabled)
 
     suspend fun clearSession() = localStore.clearSession()
+
+    // ==================== LIVE APPS SCRIPT API (GOOGLE SHEET + DRIVE) ====================
+
+    suspend fun loginViaAppsScript(
+        apiUrl: String,
+        identifier: String,
+        password: String,
+        currentLocal: WorkspaceData
+    ): Result<AppsScriptLoginResult> = withContext(Dispatchers.IO) {
+        val authRes = appsScriptClient.login(apiUrl, identifier, password)
+        if (authRes.isFailure) {
+            return@withContext Result.failure(authRes.exceptionOrNull()!!)
+        }
+        val auth = authRes.getOrThrow()
+
+        // Cache PBKDF2 offline verifier strictly for this authenticated user so offline re-login works if needed
+        val (offlineSalt, offlineHash) = PasswordHasher.hashPassword(password.toCharArray())
+        val authUserWithOfflineVerifier = auth.user.copy(
+            passwordSalt = offlineSalt,
+            passwordHash = offlineHash
+        )
+
+        val wsRes = appsScriptClient.getWorkspace(apiUrl, auth.token, currentLocal)
+        val fetchedWorkspace = wsRes.getOrElse {
+            // Even if workspace fetch fails transiently, preserve the signed-in user locally
+            currentLocal.copy(
+                users = (currentLocal.users.filterNot { it.id == authUserWithOfflineVerifier.id } + authUserWithOfflineVerifier),
+                lastSyncedAt = PhotoWatermarkEngine.nowFormatted()
+            )
+        }
+        val mergedUsers = fetchedWorkspace.users.map { u ->
+            if (u.id == authUserWithOfflineVerifier.id) {
+                u.copy(passwordSalt = offlineSalt, passwordHash = offlineHash)
+            } else u
+        }.let { list ->
+            if (list.any { it.id == authUserWithOfflineVerifier.id }) list else list + authUserWithOfflineVerifier
+        }
+        val finalWorkspace = fetchedWorkspace.copy(users = mergedUsers)
+        val signedInUser = finalWorkspace.users.firstOrNull { it.id == auth.user.id } ?: authUserWithOfflineVerifier
+
+        localStore.saveWorkspace(finalWorkspace)
+        localStore.saveActiveUserId(signedInUser.id)
+        localStore.saveAppsScriptToken(auth.token)
+
+        Result.success(
+            AppsScriptLoginResult(
+                token = auth.token,
+                user = signedInUser,
+                workspace = finalWorkspace
+            )
+        )
+    }
+
+    suspend fun pullViaAppsScript(
+        apiUrl: String,
+        token: String,
+        currentLocal: WorkspaceData
+    ): Result<WorkspaceData> = withContext(Dispatchers.IO) {
+        val res = appsScriptClient.getWorkspace(apiUrl, token, currentLocal)
+        res.onSuccess { synced ->
+            localStore.saveWorkspace(synced)
+        }
+        res
+    }
+
+    suspend fun uploadPhotoViaAppsScript(
+        apiUrl: String,
+        token: String,
+        file: File
+    ): Result<DrivePhotoUploadResult> = withContext(Dispatchers.IO) {
+        appsScriptClient.uploadPhoto(apiUrl, token, file)
+    }
+
+    suspend fun syncPendingPhotosAndPushViaAppsScript(
+        apiUrl: String,
+        token: String,
+        workspace: WorkspaceData
+    ): Result<PendingSyncOutcome> = withContext(Dispatchers.IO) {
+        var current = workspace
+        var uploaded = 0
+        var failed = 0
+
+        suspend fun uploadIfLocalPending(localPath: String, existingDriveId: String): DrivePhotoUploadResult? {
+            if (existingDriveId.isNotBlank() || localPath.isBlank()) return null
+            val file = File(localPath)
+            if (!file.exists()) return null
+            val res = appsScriptClient.uploadPhoto(apiUrl, token, file)
+            return res.fold(
+                onSuccess = {
+                    uploaded++
+                    it
+                },
+                onFailure = {
+                    failed++
+                    null
+                }
+            )
+        }
+
+        val updatedPoles = current.poles.map { pole ->
+            val res = uploadIfLocalPending(pole.refImageLocalPath, pole.refImageDriveId)
+            if (res != null) pole.copy(refImageDriveId = res.driveFileId, refImageUrl = res.webViewLink) else pole
+        }
+        val updatedFieldUpdates = current.fieldUpdates.map { upd ->
+            val res = uploadIfLocalPending(upd.photoLocalPath, upd.photoDriveId)
+            if (res != null) upd.copy(photoDriveId = res.driveFileId, photoUrl = res.webViewLink) else upd
+        }
+        val updatedIssues = current.issues.map { iss ->
+            val res = uploadIfLocalPending(iss.photoLocalPath, iss.photoDriveId)
+            if (res != null) iss.copy(photoDriveId = res.driveFileId, photoUrl = res.webViewLink) else iss
+        }
+        val updatedFinal = current.finalInspections.map { fin ->
+            val res = uploadIfLocalPending(fin.photoLocalPath, fin.photoDriveId)
+            if (res != null) fin.copy(photoDriveId = res.driveFileId, photoUrl = res.webViewLink) else fin
+        }
+        val updatedAudits = current.poleAudits.map { aud ->
+            val res = uploadIfLocalPending(aud.photoLocalPath, aud.photoDriveId)
+            if (res != null) aud.copy(photoDriveId = res.driveFileId, photoUrl = res.webViewLink) else aud
+        }
+
+        current = current.copy(
+            poles = updatedPoles,
+            fieldUpdates = updatedFieldUpdates,
+            issues = updatedIssues,
+            finalInspections = updatedFinal,
+            poleAudits = updatedAudits
+        )
+        localStore.saveWorkspace(current)
+
+        val pushResult = appsScriptClient.syncWorkspace(apiUrl, token, current)
+        pushResult.map { syncedWorkspace ->
+            val finalWs = if (failed > 0) syncedWorkspace.copy(hasPendingSync = true) else syncedWorkspace
+            localStore.saveWorkspace(finalWs)
+            PendingSyncOutcome(
+                workspace = finalWs,
+                photosUploaded = uploaded,
+                photosFailed = failed
+            )
+        }
+    }
 
     suspend fun fetchGoogleUserInfo(accessToken: String): Result<GoogleUserInfo> =
         withContext(Dispatchers.IO) {

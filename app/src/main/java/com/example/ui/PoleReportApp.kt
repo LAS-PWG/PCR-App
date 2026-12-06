@@ -98,9 +98,7 @@ fun PoleReportApp(
         ) { innerPadding ->
             AuthScreen(
                 uiState = uiState,
-                onCreateAdmin = viewModel::completeFirstRunAdminSetup,
                 onSignIn = viewModel::signInWithCredentials,
-                onAuthorizeGoogle = triggerGoogleAuth,
                 onOpenSyncDialog = { showSyncDialog = true },
                 modifier = Modifier.padding(innerPadding)
             )
@@ -223,8 +221,12 @@ fun PoleReportApp(
                                     viewModel.selectTab(tab)
                                 },
                                 onConnectOrSync = {
-                                    if (uiState.isGoogleConnected) viewModel.syncPushToSheets()
-                                    else triggerGoogleAuth()
+                                    if (uiState.isGoogleConnected) {
+                                        if (uiState.hasAnyPendingOfflineData) viewModel.syncPushToSheets()
+                                        else viewModel.syncPullFromSheets()
+                                    } else {
+                                        showSyncDialog = true
+                                    }
                                 },
                                 onOpenSyncSheet = { showSyncDialog = true },
                                 onToggleOfflineFiling = viewModel::setOfflineFilingMode,
@@ -254,7 +256,7 @@ fun PoleReportApp(
                                 onToggleOfflineFiling = viewModel::setOfflineFilingMode,
                                 onManualPushSync = {
                                     if (uiState.isGoogleConnected) viewModel.syncPushToSheets()
-                                    else triggerGoogleAuth()
+                                    else showSyncDialog = true
                                 }
                             )
 
@@ -335,12 +337,13 @@ fun PoleReportApp(
             spreadsheetId = uiState.workspace.spreadsheetId,
             driveFolderId = uiState.workspace.driveFolderId,
             isConnected = uiState.isGoogleConnected,
+            isAppsScriptConnected = uiState.isAppsScriptConnected,
             isSyncing = uiState.isSyncing,
             googleEmail = uiState.googleEmail,
             lastSyncedAt = uiState.workspace.lastSyncedAt,
             context = context,
             onAuthorizeGoogle = triggerGoogleAuth,
-            onPullSheets = viewModel::syncPullFromSheets,
+            onPullSheets = { viewModel.syncPullFromSheets() },
             onPushSheets = { viewModel.syncPushToSheets() },
             onDisconnect = viewModel::disconnectGoogle,
             onManualTokenSubmit = viewModel::onGoogleTokenAcquired,

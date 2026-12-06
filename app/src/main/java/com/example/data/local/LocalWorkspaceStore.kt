@@ -16,6 +16,7 @@ private val Context.pcrsDataStore by preferencesDataStore(name = "pcrs_session_p
 
 data class SavedSession(
     val activeUserId: String = "",
+    val appsScriptToken: String = "",
     val googleEmail: String = "",
     val googleDisplayName: String = "",
     val offlineFilingMode: Boolean = false
@@ -28,6 +29,7 @@ class LocalWorkspaceStore(private val context: Context) {
 
     private object Keys {
         val ACTIVE_USER_ID = stringPreferencesKey("active_user_id")
+        val APPS_SCRIPT_TOKEN = stringPreferencesKey("apps_script_token")
         val GOOGLE_EMAIL = stringPreferencesKey("google_email")
         val GOOGLE_NAME = stringPreferencesKey("google_name")
         val OFFLINE_FILING_MODE = booleanPreferencesKey("offline_filing_mode")
@@ -50,6 +52,7 @@ class LocalWorkspaceStore(private val context: Context) {
         val prefs = context.pcrsDataStore.data.first()
         return SavedSession(
             activeUserId = prefs[Keys.ACTIVE_USER_ID].orEmpty(),
+            appsScriptToken = prefs[Keys.APPS_SCRIPT_TOKEN].orEmpty(),
             googleEmail = prefs[Keys.GOOGLE_EMAIL].orEmpty(),
             googleDisplayName = prefs[Keys.GOOGLE_NAME].orEmpty(),
             offlineFilingMode = prefs[Keys.OFFLINE_FILING_MODE] ?: false
@@ -59,6 +62,13 @@ class LocalWorkspaceStore(private val context: Context) {
     suspend fun saveActiveUserId(userId: String) {
         context.pcrsDataStore.edit { prefs ->
             prefs[Keys.ACTIVE_USER_ID] = userId
+        }
+    }
+
+    suspend fun saveAppsScriptToken(token: String) {
+        context.pcrsDataStore.edit { prefs ->
+            if (token.isBlank()) prefs.remove(Keys.APPS_SCRIPT_TOKEN)
+            else prefs[Keys.APPS_SCRIPT_TOKEN] = token
         }
     }
 
@@ -78,6 +88,7 @@ class LocalWorkspaceStore(private val context: Context) {
     suspend fun clearSession() {
         context.pcrsDataStore.edit { prefs ->
             prefs.remove(Keys.ACTIVE_USER_ID)
+            prefs.remove(Keys.APPS_SCRIPT_TOKEN)
         }
     }
 }

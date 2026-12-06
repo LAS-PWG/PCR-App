@@ -208,17 +208,17 @@ fun GoogleSyncBanner(
                 Column {
                     Text(
                         text = when {
-                            isSyncing -> "Syncing with Google Sheets..."
-                            isConnected && hasPendingSync -> "Connected • Pending Sheet Push"
+                            isSyncing -> "Syncing with Google Sheets & Drive..."
+                            isConnected && hasPendingSync -> "Live Connected • Pending Sheet Push"
                             isConnected -> "Google Sheets & Drive Connected"
-                            else -> "Offline Cache • Connect Google Workspace"
+                            else -> "Offline Cache • Sign In Online to Sync"
                         },
                         style = MaterialTheme.typography.titleSmall,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis
                     )
                     Text(
-                        text = if (lastSyncedAt.isNotBlank()) "Last sync: $lastSyncedAt" else "Tap to authorize or manage Sheets/Drive",
+                        text = if (lastSyncedAt.isNotBlank()) "Last sync: $lastSyncedAt" else "Tap to manage Google Sheets & Drive sync",
                         style = MaterialTheme.typography.bodySmall,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis
@@ -233,7 +233,7 @@ fun GoogleSyncBanner(
                     .testTag("quick_sync_button"),
                 contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp)
             ) {
-                Text(if (isConnected) "Sync" else "Connect", style = MaterialTheme.typography.labelLarge)
+                Text("Sync", style = MaterialTheme.typography.labelLarge)
             }
         }
     }
@@ -356,6 +356,7 @@ fun GoogleWorkspaceSyncDialog(
     spreadsheetId: String,
     driveFolderId: String,
     isConnected: Boolean,
+    isAppsScriptConnected: Boolean = false,
     isSyncing: Boolean,
     googleEmail: String,
     lastSyncedAt: String,
@@ -375,7 +376,7 @@ fun GoogleWorkspaceSyncDialog(
         title = {
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 Icon(Icons.Filled.CloudSync, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
-                Text("Google Workspace Sync")
+                Text("Google Sheets & Drive Sync")
             }
         },
         text = {
@@ -386,7 +387,12 @@ fun GoogleWorkspaceSyncDialog(
                     modifier = Modifier.fillMaxWidth()
                 ) {
                     Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                        Text("Status: ${if (isConnected) "Connected ($googleEmail)" else "Not Authorized"}", style = MaterialTheme.typography.titleSmall)
+                        val statusText = when {
+                            isAppsScriptConnected -> "Connected (Live Sheet & Drive API)"
+                            isConnected -> "Connected via Google OAuth ($googleEmail)"
+                            else -> "Offline / Sign In Online to Connect"
+                        }
+                        Text("Status: $statusText", style = MaterialTheme.typography.titleSmall)
                         Text("Sheet ID: $spreadsheetId", style = MaterialTheme.typography.labelSmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
                         Text("Drive Folder: $driveFolderId", style = MaterialTheme.typography.labelSmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
                         if (lastSyncedAt.isNotBlank()) {
@@ -395,32 +401,34 @@ fun GoogleWorkspaceSyncDialog(
                     }
                 }
 
-                Button(
-                    onClick = onAuthorizeGoogle,
-                    enabled = !isSyncing,
-                    modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp).testTag("dialog_authorize_google_btn")
-                ) {
-                    Icon(Icons.Filled.VerifiedUser, contentDescription = null)
-                    Spacer(Modifier.width(8.dp))
-                    Text(if (isConnected) "Re-authorize Google Account" else "Authorize Google Sheets & Drive")
-                }
-
                 if (isConnected) {
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
-                        FilledTonalButton(
+                        Button(
                             onClick = onPullSheets,
                             enabled = !isSyncing,
                             modifier = Modifier.weight(1f).heightIn(min = 48.dp)
                         ) {
                             Text("Pull Sheet")
                         }
-                        FilledTonalButton(
+                        Button(
                             onClick = onPushSheets,
                             enabled = !isSyncing,
                             modifier = Modifier.weight(1f).heightIn(min = 48.dp)
                         ) {
-                            Text("Push All")
+                            Text("Push & Sync")
                         }
+                    }
+                }
+
+                if (!isAppsScriptConnected) {
+                    FilledTonalButton(
+                        onClick = onAuthorizeGoogle,
+                        enabled = !isSyncing,
+                        modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp).testTag("dialog_authorize_google_btn")
+                    ) {
+                        Icon(Icons.Filled.VerifiedUser, contentDescription = null)
+                        Spacer(Modifier.width(8.dp))
+                        Text(if (isConnected) "Re-authorize Google OAuth" else "Optional: Direct Google OAuth")
                     }
                 }
 
@@ -468,13 +476,13 @@ fun GoogleWorkspaceSyncDialog(
                     }
                 }
 
-                if (isConnected) {
+                if (isConnected && !isAppsScriptConnected) {
                     TextButton(
                         onClick = onDisconnect,
                         colors = ButtonDefaults.textButtonColors(contentColor = MaterialTheme.colorScheme.error),
                         modifier = Modifier.fillMaxWidth()
                     ) {
-                        Text("Disconnect Google Session")
+                        Text("Disconnect Google OAuth Session")
                     }
                 }
             }

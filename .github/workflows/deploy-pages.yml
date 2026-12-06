@@ -14,10 +14,29 @@ permissions:
 
 concurrency:
   group: "pages"
-  cancel-in-progress: false
+  cancel-in-progress: true
 
 jobs:
+  check-mode:
+    runs-on: ubuntu-latest
+    outputs:
+      build_type: ${{ steps.mode.outputs.build_type }}
+      page_url: ${{ steps.mode.outputs.page_url }}
+    steps:
+      - name: Detect GitHub Pages deployment source
+        id: mode
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          BUILD_TYPE=$(gh api "repos/${{ github.repository }}/pages" --jq '.build_type' 2>/dev/null || echo "workflow")
+          PAGE_URL=$(gh api "repos/${{ github.repository }}/pages" --jq '.html_url' 2>/dev/null || echo "")
+          echo "Detected GitHub Pages build_type=$BUILD_TYPE html_url=$PAGE_URL"
+          echo "build_type=$BUILD_TYPE" >> "$GITHUB_OUTPUT"
+          echo "page_url=$PAGE_URL" >> "$GITHUB_OUTPUT"
+
   deploy:
+    needs: check-mode
+    if: needs.check-mode.outputs.build_type == 'workflow'
     environment:
       name: github-pages
       url: ${{ steps.deployment.outputs.page_url }}
@@ -37,3 +56,13 @@ jobs:
       - name: Deploy to GitHub Pages
         id: deployment
         uses: actions/deploy-pages@v4
+
+  branch-publish-notice:
+    needs: check-mode
+    if: needs.check-mode.outputs.build_type != 'workflow'
+    runs-on: ubuntu-latest
+    steps:
+      - name: Confirm branch-based Pages publishing
+        run: |
+          echo "GitHub Pages is configured to publish directly from branch main (/docs)."
+          echo "Skipping conflicting actions/deploy-pages workflow step — GitHub's built-in Pages publisher updates ${{ needs.check-mode.outputs.page_url }} automatically."

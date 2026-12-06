@@ -5,7 +5,6 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.*
@@ -13,13 +12,11 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.painterResource
-import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.unit.dp
@@ -30,9 +27,7 @@ import com.example.ui.viewmodel.MainUiState
 @Composable
 fun AuthScreen(
     uiState: MainUiState,
-    onCreateAdmin: (fullName: String, username: String, email: String, password: String) -> Unit,
     onSignIn: (identifier: String, password: String) -> Unit,
-    onAuthorizeGoogle: () -> Unit,
     onOpenSyncDialog: () -> Unit,
     modifier: Modifier = Modifier
 ) {
@@ -77,7 +72,7 @@ fun AuthScreen(
                 verticalArrangement = Arrangement.spacedBy(6.dp)
             ) {
                 TechCodeChip(
-                    text = "PCRS • G-SHEETS + G-DRIVE",
+                    text = if (uiState.isDeviceOnline) "PCRS • LIVE G-SHEETS + G-DRIVE" else "PCRS • OFFLINE CACHE",
                     containerColor = Color(0xFFF59E0B),
                     contentColor = Color(0xFF0F1D2C)
                 )
@@ -103,22 +98,13 @@ fun AuthScreen(
                 .navigationBarsPadding(),
             verticalArrangement = Arrangement.spacedBy(16.dp)
         ) {
-            if (uiState.needsFirstRunSetup) {
-                FirstRunAdminSetupCard(
-                    onCreateAdmin = onCreateAdmin,
-                    onAuthorizeGoogle = onAuthorizeGoogle,
-                    isSyncing = uiState.isSyncing
-                )
-            } else {
-                SignInCard(
-                    isGoogleConnected = uiState.isGoogleConnected,
-                    googleEmail = uiState.googleEmail,
-                    isSyncing = uiState.isSyncing,
-                    onSignIn = onSignIn,
-                    onAuthorizeGoogle = onAuthorizeGoogle,
-                    onOpenSyncDialog = onOpenSyncDialog
-                )
-            }
+            SignInCard(
+                isDeviceOnline = uiState.isDeviceOnline,
+                networkTransportLabel = uiState.networkTransportLabel,
+                isSigningIn = uiState.isSigningIn || uiState.isSyncing,
+                onSignIn = onSignIn,
+                onOpenSyncDialog = onOpenSyncDialog
+            )
 
             // Target Backend Info Card
             OutlinedCard(
@@ -139,7 +125,7 @@ fun AuthScreen(
                             tint = MaterialTheme.colorScheme.primary,
                             modifier = Modifier.size(18.dp)
                         )
-                        Text("Configured Cloud Endpoints", style = MaterialTheme.typography.titleSmall)
+                        Text("Connected Google Workspace Backend", style = MaterialTheme.typography.titleSmall)
                     }
                     Text(
                         text = "GSheet DB: ${uiState.workspace.spreadsheetId}",
@@ -158,123 +144,11 @@ fun AuthScreen(
 }
 
 @Composable
-private fun FirstRunAdminSetupCard(
-    onCreateAdmin: (String, String, String, String) -> Unit,
-    onAuthorizeGoogle: () -> Unit,
-    isSyncing: Boolean
-) {
-    var fullName by remember { mutableStateOf("") }
-    var username by remember { mutableStateOf("admin") }
-    var email by remember { mutableStateOf("") }
-    var password by remember { mutableStateOf("") }
-    var showPassword by remember { mutableStateOf(false) }
-
-    ElevatedCard(
-        modifier = Modifier.fillMaxWidth(),
-        shape = RoundedCornerShape(18.dp)
-    ) {
-        Column(
-            modifier = Modifier.padding(20.dp),
-            verticalArrangement = Arrangement.spacedBy(12.dp)
-        ) {
-            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                Icon(Icons.Filled.AdminPanelSettings, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
-                Column {
-                    Text("Initial Admin Setup", style = MaterialTheme.typography.titleLarge)
-                    Text(
-                        "Create your Administrator account or pull existing accounts from Google Sheets.",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                }
-            }
-
-            OutlinedButton(
-                onClick = onAuthorizeGoogle,
-                enabled = !isSyncing,
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .heightIn(min = 48.dp)
-                    .testTag("first_run_google_pull_button")
-            ) {
-                if (isSyncing) {
-                    CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp)
-                } else {
-                    Icon(Icons.Filled.CloudDownload, contentDescription = null)
-                }
-                Spacer(Modifier.width(8.dp))
-                Text("Pull Existing Accounts from Google Sheet")
-            }
-
-            HorizontalDivider()
-
-            OutlinedTextField(
-                value = fullName,
-                onValueChange = { fullName = it },
-                label = { Text("Administrator Full Name") },
-                placeholder = { Text("e.g. Engr. Luis Sarmiento") },
-                leadingIcon = { Icon(Icons.Filled.Badge, contentDescription = null) },
-                singleLine = true,
-                modifier = Modifier.fillMaxWidth().testTag("setup_fullname_input")
-            )
-            OutlinedTextField(
-                value = username,
-                onValueChange = { username = it },
-                label = { Text("Username") },
-                leadingIcon = { Icon(Icons.Filled.Person, contentDescription = null) },
-                singleLine = true,
-                modifier = Modifier.fillMaxWidth().testTag("setup_username_input")
-            )
-            OutlinedTextField(
-                value = email,
-                onValueChange = { email = it },
-                label = { Text("Google / Work Email") },
-                placeholder = { Text("name@company.com") },
-                leadingIcon = { Icon(Icons.Filled.Email, contentDescription = null) },
-                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Email),
-                singleLine = true,
-                modifier = Modifier.fillMaxWidth().testTag("setup_email_input")
-            )
-            OutlinedTextField(
-                value = password,
-                onValueChange = { password = it },
-                label = { Text("Password (min 6 characters)") },
-                leadingIcon = { Icon(Icons.Filled.Lock, contentDescription = null) },
-                trailingIcon = {
-                    IconButton(onClick = { showPassword = !showPassword }) {
-                        Icon(
-                            if (showPassword) Icons.Filled.VisibilityOff else Icons.Filled.Visibility,
-                            contentDescription = "Toggle password visibility"
-                        )
-                    }
-                },
-                visualTransformation = if (showPassword) VisualTransformation.None else PasswordVisualTransformation(),
-                singleLine = true,
-                modifier = Modifier.fillMaxWidth().testTag("setup_password_input")
-            )
-
-            Button(
-                onClick = { onCreateAdmin(fullName, username, email, password) },
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .heightIn(min = 50.dp)
-                    .testTag("setup_create_admin_button")
-            ) {
-                Icon(Icons.Filled.VerifiedUser, contentDescription = null)
-                Spacer(Modifier.width(8.dp))
-                Text("Claim Admin Account & Enter System")
-            }
-        }
-    }
-}
-
-@Composable
 private fun SignInCard(
-    isGoogleConnected: Boolean,
-    googleEmail: String,
-    isSyncing: Boolean,
+    isDeviceOnline: Boolean,
+    networkTransportLabel: String,
+    isSigningIn: Boolean,
     onSignIn: (String, String) -> Unit,
-    onAuthorizeGoogle: () -> Unit,
     onOpenSyncDialog: () -> Unit
 ) {
     var identifier by remember { mutableStateOf("") }
@@ -289,9 +163,37 @@ private fun SignInCard(
             modifier = Modifier.padding(20.dp),
             verticalArrangement = Arrangement.spacedBy(14.dp)
         ) {
-            Text("Operator Sign In", style = MaterialTheme.typography.titleLarge)
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text("Operator Sign In", style = MaterialTheme.typography.titleLarge)
+                Surface(
+                    color = if (isDeviceOnline) MaterialTheme.colorScheme.tertiaryContainer else MaterialTheme.colorScheme.errorContainer,
+                    contentColor = if (isDeviceOnline) MaterialTheme.colorScheme.onTertiaryContainer else MaterialTheme.colorScheme.onErrorContainer,
+                    shape = RoundedCornerShape(50)
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(5.dp)
+                    ) {
+                        Icon(
+                            imageVector = if (isDeviceOnline) Icons.Filled.CloudDone else Icons.Filled.CloudOff,
+                            contentDescription = null,
+                            modifier = Modifier.size(14.dp)
+                        )
+                        Text(
+                            text = if (isDeviceOnline) "Online ($networkTransportLabel)" else "Offline",
+                            style = MaterialTheme.typography.labelSmall
+                        )
+                    }
+                }
+            }
+
             Text(
-                "Sign in with your PWG Engineer, PCO Inspector, or Admin account.",
+                "Sign in with your established PWG Engineer, SPE, PE, PCO Inspector, or Admin account from the Google Sheet Users list. Signing in connects live to Google Sheets & Drive automatically.",
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant
             )
@@ -301,6 +203,7 @@ private fun SignInCard(
                 onValueChange = { identifier = it },
                 label = { Text("Username or Email") },
                 leadingIcon = { Icon(Icons.Filled.Person, contentDescription = null) },
+                enabled = !isSigningIn,
                 singleLine = true,
                 modifier = Modifier.fillMaxWidth().testTag("login_username_input")
             )
@@ -318,6 +221,7 @@ private fun SignInCard(
                         )
                     }
                 },
+                enabled = !isSigningIn,
                 visualTransformation = if (showPassword) VisualTransformation.None else PasswordVisualTransformation(),
                 singleLine = true,
                 modifier = Modifier.fillMaxWidth().testTag("login_password_input")
@@ -325,42 +229,32 @@ private fun SignInCard(
 
             Button(
                 onClick = { onSignIn(identifier, password) },
+                enabled = !isSigningIn,
                 modifier = Modifier
                     .fillMaxWidth()
                     .heightIn(min = 50.dp)
                     .testTag("login_submit_button")
             ) {
-                Icon(Icons.Filled.Login, contentDescription = null)
-                Spacer(Modifier.width(8.dp))
-                Text("Sign In")
-            }
-
-            HorizontalDivider()
-
-            FilledTonalButton(
-                onClick = onAuthorizeGoogle,
-                enabled = !isSyncing,
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .heightIn(min = 48.dp)
-                    .testTag("login_google_oauth_button")
-            ) {
-                if (isSyncing) {
-                    CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp)
+                if (isSigningIn) {
+                    CircularProgressIndicator(
+                        modifier = Modifier.size(18.dp),
+                        strokeWidth = 2.dp,
+                        color = MaterialTheme.colorScheme.onPrimary
+                    )
+                    Spacer(Modifier.width(10.dp))
+                    Text("Signing In & Syncing Sheet...")
                 } else {
-                    Icon(Icons.Filled.CloudSync, contentDescription = null)
+                    Icon(Icons.Filled.Login, contentDescription = null)
+                    Spacer(Modifier.width(8.dp))
+                    Text("Sign In & Sync Live")
                 }
-                Spacer(Modifier.width(8.dp))
-                Text(
-                    if (isGoogleConnected) "Synced with Google ($googleEmail)" else "Sign In & Sync via Google Workspace"
-                )
             }
 
             TextButton(
                 onClick = onOpenSyncDialog,
                 modifier = Modifier.align(Alignment.End)
             ) {
-                Text("Sync / OAuth Token Settings")
+                Text("View Cloud Sync & Endpoint Status")
             }
         }
     }

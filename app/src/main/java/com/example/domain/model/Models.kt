@@ -5,7 +5,8 @@ import com.squareup.moshi.JsonClass
 object WorkspaceConfig {
     const val DEFAULT_SPREADSHEET_ID = "1CiNDBaoG3Tdm1NsfGZ-u5Ql0X7_N8iZuK8THjtcg2dY"
     const val DEFAULT_DRIVE_FOLDER_ID = "1UmQ3YZKjNz3AzH501sryAqtP7VsUVsA4"
-    const val DEFAULT_WEB_PORTAL_URL = "https://script.google.com/macros/s/AKfycbwK0yBhXR1h6BAMHEu8stk75g1JVggzZ8t7lYOkBIFJXizsmZ0H7kSSjy47Sj22PxiIYA/exec"
+    const val DEFAULT_APPS_SCRIPT_API_URL = "https://script.google.com/macros/s/AKfycbwK0yBhXR1h6BAMHEu8stk75g1JVggzZ8t7lYOkBIFJXizsmZ0H7kSSjy47Sj22PxiIYA/exec"
+    const val DEFAULT_WEB_PORTAL_URL = "https://las-pwg.github.io/PCR-App/"
 
     const val TAB_USERS = "Users"
     const val TAB_PROJECTS = "Projects"
@@ -285,8 +286,9 @@ data class FinalInspectionRecord(
 data class WorkspaceData(
     val spreadsheetId: String = WorkspaceConfig.DEFAULT_SPREADSHEET_ID,
     val driveFolderId: String = WorkspaceConfig.DEFAULT_DRIVE_FOLDER_ID,
+    val appsScriptApiUrl: String = WorkspaceConfig.DEFAULT_APPS_SCRIPT_API_URL,
     val webPortalUrl: String = WorkspaceConfig.DEFAULT_WEB_PORTAL_URL,
-    val githubRepo: String = "",
+    val githubRepo: String = "las-pwg/PCR-App",
     val users: List<UserAccount> = emptyList(),
     val projects: List<ProjectSite> = emptyList(),
     val batches: List<ProjectBatch> = emptyList(),

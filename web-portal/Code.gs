@@ -19,7 +19,8 @@ const CONFIG = {
     FINAL_INSPECTIONS: 'FinalInspections',
     POLE_AUDITS: 'PoleAudits'
   },
-  SESSION_TTL_MS: 8 * 60 * 60 * 1000 // 8 hours
+  SESSION_TTL_MS: 8 * 60 * 60 * 1000, // 8 hours (Web Portal)
+  ANDROID_SESSION_TTL_MS: 30 * 24 * 60 * 60 * 1000 // 30 days (Android App)
 };
 
 const VALID_ROLES = ['ADMIN', 'PWG_ENGINEER', 'SPE', 'PE', 'PCO_INSPECTOR', 'VIEWER'];
@@ -63,10 +64,16 @@ function doPost(e) {
         result = apiCreateInitialAdmin(p.fullName, p.username, p.email, p.password);
         break;
       case 'login':
-        result = apiLogin(p.identifier, p.password);
+        result = apiLogin(p.identifier, p.password, p.client);
         break;
       case 'getWorkspace':
         result = apiGetWorkspace(token);
+        break;
+      case 'uploadPhoto':
+        result = apiUploadPhoto(token, p);
+        break;
+      case 'syncWorkspace':
+        result = apiSyncWorkspace(token, p);
         break;
       case 'addProjectSite':
         result = apiAddProjectSite(token, p.siteCode, p.siteName, p.location);
@@ -326,8 +333,9 @@ function verifyPassword_(password, saltB64, expectedHashB64) {
   }
 }
 
-function issueSessionToken_(user) {
-  const exp = Date.now() + CONFIG.SESSION_TTL_MS;
+function issueSessionToken_(user, ttlMs) {
+  const ttl = (typeof ttlMs === 'number' && ttlMs > 0) ? ttlMs : CONFIG.SESSION_TTL_MS;
+  const exp = Date.now() + ttl;
   const payload = Utilities.base64EncodeWebSafe(JSON.stringify({ uid: user.id, role: user.role, exp: exp }));
   const sigBytes = Utilities.computeHmacSha256Signature(payload, getSessionSecret_());
   const sig = Utilities.base64EncodeWebSafe(sigBytes);
@@ -407,7 +415,7 @@ function apiCreateInitialAdmin(fullName, username, email, password) {
   return { token: issueSessionToken_(admin), user: sanitizeUserForClient_(admin) };
 }
 
-function apiLogin(identifier, password) {
+function apiLogin(identifier, password, clientType) {
   const cleanId = String(identifier || '').trim().toLowerCase();
   if (!cleanId || !password) throw new Error('Enter username/email and password.');
   const ss = getSpreadsheet_();
@@ -418,18 +426,22 @@ function apiLogin(identifier, password) {
   if (!user) throw new Error('Account not found.');
   if (user.active !== 'true') throw new Error('Account is deactivated.');
 
-  const modules = (user.modulesCsv || '').split(',').map(function (m) { return m.trim(); });
-  const portalAllowed = ['ADMIN', 'PWG_ENGINEER', 'SPE', 'PE'].indexOf(user.role) >= 0 ||
-    modules.indexOf('PWG_PROJECTS') >= 0 ||
-    modules.indexOf('POLE_AUDIT') >= 0 ||
-    modules.indexOf('ACCOUNT_MANAGEMENT') >= 0;
-  if (!portalAllowed) {
-    throw new Error('Web Portal is restricted to Admin, PWG Engineer, SPE, and PE accounts. PCO inspectors should use the Android app.');
+  const isAndroidClient = String(clientType || '').trim().toLowerCase() === 'android';
+  if (!isAndroidClient) {
+    const modules = (user.modulesCsv || '').split(',').map(function (m) { return m.trim(); });
+    const portalAllowed = ['ADMIN', 'PWG_ENGINEER', 'SPE', 'PE'].indexOf(user.role) >= 0 ||
+      modules.indexOf('PWG_PROJECTS') >= 0 ||
+      modules.indexOf('POLE_AUDIT') >= 0 ||
+      modules.indexOf('ACCOUNT_MANAGEMENT') >= 0;
+    if (!portalAllowed) {
+      throw new Error('Web Portal is restricted to Admin, PWG Engineer, SPE, and PE accounts. PCO inspectors should use the Android app.');
+    }
   }
   if (!verifyPassword_(password, user.passwordSalt, user.passwordHash)) {
     throw new Error('Incorrect password.');
   }
-  return { token: issueSessionToken_(user), user: sanitizeUserForClient_(user) };
+  const ttl = isAndroidClient ? CONFIG.ANDROID_SESSION_TTL_MS : CONFIG.SESSION_TTL_MS;
+  return { token: issueSessionToken_(user, ttl), user: sanitizeUserForClient_(user) };
 }
 
 // ==================== WORKSPACE DATA ENDPOINT ====================
@@ -836,4 +848,264 @@ function apiUpdateAccountAccess(token, userId, role, active, modulesList, newPas
   }
   updateRowObj_(ctx.ss, CONFIG.TABS.USERS, target._rowIndex, target);
   return sanitizeUserForClient_(target);
+}
+
+// ==================== ANDROID LIVE PHOTO UPLOAD & WORKSPACE SYNC ====================
+
+function apiUploadPhoto(token, payload) {
+  const ctx = requireSession_(token, null);
+  const allowedUploadModules = ['CAMERA_DRIVE_UPLOAD', 'PWG_PROJECTS', 'ISSUE_MONITORING', 'FINAL_INSPECTION', 'POLE_AUDIT'];
+  const canUpload = ctx.user.role === 'ADMIN' || allowedUploadModules.some(function (m) {
+    return ctx.modules.indexOf(m) >= 0;
+  });
+  if (!canUpload) {
+    throw new Error('Access denied: Photo upload permission is disabled for your account.');
+  }
+  const base64Data = String(payload.imageBase64 || '').trim();
+  if (!base64Data) throw new Error('Image data is required.');
+  const allowedMimes = ['image/jpeg', 'image/png', 'image/webp'];
+  const mime = allowedMimes.indexOf(payload.mimeType) >= 0 ? payload.mimeType : 'image/jpeg';
+  const bytes = Utilities.base64Decode(base64Data);
+  if (bytes.length > 10 * 1024 * 1024) {
+    throw new Error('Photo exceeds the 10 MB upload limit.');
+  }
+  const rawName = String(payload.fileName || ('PCRS_' + Date.now() + '.jpg'));
+  const safeName = rawName.replace(/[^A-Za-z0-9._-]/g, '_').substring(0, 120);
+  const folder = DriveApp.getFolderById(CONFIG.DRIVE_FOLDER_ID);
+  const blob = Utilities.newBlob(bytes, mime, safeName || ('PCRS_' + Date.now() + '.jpg'));
+  const file = folder.createFile(blob);
+  return {
+    driveFileId: file.getId(),
+    webViewLink: file.getUrl()
+  };
+}
+
+function upsertTableById_(ss, tabName, incomingItems, transformItem) {
+  if (!Array.isArray(incomingItems) || incomingItems.length === 0) return;
+  const existing = readTable_(ss, tabName);
+  const byId = {};
+  existing.forEach(function (row) { byId[row.id] = row; });
+
+  incomingItems.forEach(function (raw) {
+    if (!raw || !raw.id) return;
+    const id = String(raw.id).trim();
+    if (!id) return;
+    const prev = byId[id] || null;
+    const nextObj = transformItem(raw, prev);
+    if (!nextObj) return;
+    if (prev) {
+      updateRowObj_(ss, tabName, prev._rowIndex, nextObj);
+      byId[id] = Object.assign({ _rowIndex: prev._rowIndex }, nextObj);
+    } else {
+      appendRowObj_(ss, tabName, nextObj);
+      byId[id] = nextObj;
+    }
+  });
+}
+
+function apiSyncWorkspace(token, payload) {
+  const ctx = requireSession_(token, 'DASHBOARD');
+  const lock = LockService.getScriptLock();
+  lock.waitLock(25000);
+  try {
+    const ss = ctx.ss;
+    const isAdmin = ctx.user.role === 'ADMIN';
+    const hasMod = function (m) { return isAdmin || ctx.modules.indexOf(m) >= 0; };
+
+    if (hasMod('PWG_PROJECTS')) {
+      upsertTableById_(ss, CONFIG.TABS.PROJECTS, payload.projects, function (raw, prev) {
+        return {
+          id: String(raw.id).trim(),
+          siteCode: String(raw.siteCode || '').trim().toUpperCase(),
+          siteName: String(raw.siteName || '').trim(),
+          location: String(raw.location || '').trim(),
+          createdBy: String(raw.createdBy || (prev ? prev.createdBy : ctx.user.fullName)).trim(),
+          createdAt: String(raw.createdAt || (prev ? prev.createdAt : nowFormatted_())).trim()
+        };
+      });
+
+      upsertTableById_(ss, CONFIG.TABS.BATCHES, payload.batches, function (raw, prev) {
+        const pcasCsv = Array.isArray(raw.pcaNumbers)
+          ? raw.pcaNumbers.map(function (x) { return String(x || '').trim().toUpperCase(); }).filter(Boolean).join(',')
+          : String(raw.pcaNumbersCsv || '').trim();
+        return {
+          id: String(raw.id).trim(),
+          projectId: String(raw.projectId || '').trim(),
+          siteCode: String(raw.siteCode || '').trim().toUpperCase(),
+          batchNumber: String(raw.batchNumber || '').trim().toUpperCase(),
+          pcaNumbersCsv: pcasCsv,
+          assignedPcoId: String(raw.assignedPcoId || '').trim(),
+          assignedPcoName: String(raw.assignedPcoName || '').trim(),
+          meralcoStartDate: String(raw.meralcoStartDate || (prev ? prev.meralcoStartDate : '')).trim(),
+          status: String(raw.status || (prev ? prev.status : 'ACTIVE')).trim(),
+          createdBy: String(raw.createdBy || (prev ? prev.createdBy : ctx.user.fullName)).trim(),
+          createdAt: String(raw.createdAt || (prev ? prev.createdAt : nowFormatted_())).trim(),
+          assignedPeId: String(raw.assignedPeId || '').trim(),
+          assignedPeName: String(raw.assignedPeName || '').trim(),
+          assignedPco2Id: String(raw.assignedPco2Id || '').trim(),
+          assignedPco2Name: String(raw.assignedPco2Name || '').trim()
+        };
+      });
+
+      upsertTableById_(ss, CONFIG.TABS.POLES, payload.poles, function (raw, prev) {
+        const pt = String(raw.poleType || 'PRIMARY').trim().toUpperCase();
+        return {
+          id: String(raw.id).trim(),
+          projectId: String(raw.projectId || '').trim(),
+          batchId: String(raw.batchId || '').trim(),
+          pcaNumber: String(raw.pcaNumber || '').trim().toUpperCase(),
+          poleNumber: String(raw.poleNumber || '').trim().toUpperCase(),
+          locationLotA: String(raw.locationLotA || '').trim(),
+          locationLotB: String(raw.locationLotB || '').trim(),
+          poleType: ['PRIMARY', 'SECONDARY', 'STUB'].indexOf(pt) >= 0 ? pt : 'PRIMARY',
+          hasGuying: String(Boolean(raw.hasGuying)),
+          hasAlleyArm: String(Boolean(raw.hasAlleyArm)),
+          hasTransformer: String(Boolean(raw.hasTransformer)),
+          refImageDriveId: String(raw.refImageDriveId || (prev ? prev.refImageDriveId : '')).trim(),
+          refImageUrl: String(raw.refImageUrl || (prev ? prev.refImageUrl : '')).trim(),
+          refImageLocalPath: String(raw.refImageLocalPath || (prev ? prev.refImageLocalPath : '')).trim(),
+          assignedPcoId: String(raw.assignedPcoId || '').trim(),
+          overallStatus: String(raw.overallStatus || (prev ? prev.overallStatus : 'PENDING')).trim(),
+          createdBy: String(raw.createdBy || (prev ? prev.createdBy : ctx.user.fullName)).trim(),
+          createdAt: String(raw.createdAt || (prev ? prev.createdAt : nowFormatted_())).trim()
+        };
+      });
+    } else if (hasMod('PCO_FIELD_UPDATES') || hasMod('FINAL_INSPECTION')) {
+      // Allow PCOs / Inspectors to update batch Meralco start date / status and pole overallStatus on existing rows only
+      upsertTableById_(ss, CONFIG.TABS.BATCHES, payload.batches, function (raw, prev) {
+        if (!prev) return null;
+        const nextDate = String(raw.meralcoStartDate || '').trim();
+        const nextStatus = String(raw.status || '').trim();
+        if (nextDate === prev.meralcoStartDate && nextStatus === prev.status) return null;
+        return Object.assign({}, prev, {
+          meralcoStartDate: nextDate || prev.meralcoStartDate,
+          status: nextStatus || prev.status
+        });
+      });
+
+      upsertTableById_(ss, CONFIG.TABS.POLES, payload.poles, function (raw, prev) {
+        if (!prev) return null;
+        const nextStatus = String(raw.overallStatus || '').trim();
+        if (!nextStatus || nextStatus === prev.overallStatus) return null;
+        return Object.assign({}, prev, { overallStatus: nextStatus });
+      });
+    }
+
+    if (hasMod('PCO_FIELD_UPDATES')) {
+      upsertTableById_(ss, CONFIG.TABS.FIELD_UPDATES, payload.fieldUpdates, function (raw, prev) {
+        return {
+          id: String(raw.id).trim(),
+          poleId: String(raw.poleId || '').trim(),
+          poleNumber: String(raw.poleNumber || '').trim().toUpperCase(),
+          batchId: String(raw.batchId || '').trim(),
+          category: String(raw.category || 'EXCAVATION').trim(),
+          status: String(raw.status || 'ONGOING').trim(),
+          notes: String(raw.notes || '').trim(),
+          photoDriveId: String(raw.photoDriveId || (prev ? prev.photoDriveId : '')).trim(),
+          photoUrl: String(raw.photoUrl || (prev ? prev.photoUrl : '')).trim(),
+          photoLocalPath: String(raw.photoLocalPath || (prev ? prev.photoLocalPath : '')).trim(),
+          updatedBy: String(raw.updatedBy || ctx.user.fullName).trim(),
+          updatedByRole: String(raw.updatedByRole || ctx.user.role).trim(),
+          timestamp: String(raw.timestamp || nowFormatted_()).trim()
+        };
+      });
+    }
+
+    if (hasMod('ISSUE_MONITORING')) {
+      upsertTableById_(ss, CONFIG.TABS.ISSUES, payload.issues, function (raw, prev) {
+        const st = String(raw.status || 'OPEN').trim().toUpperCase();
+        return {
+          id: String(raw.id).trim(),
+          poleId: String(raw.poleId || '').trim(),
+          poleNumber: String(raw.poleNumber || '').trim().toUpperCase(),
+          batchId: String(raw.batchId || '').trim(),
+          siteCode: String(raw.siteCode || '').trim().toUpperCase(),
+          category: String(raw.category || 'EXCAVATION').trim(),
+          severity: String(raw.severity || 'MEDIUM').trim().toUpperCase(),
+          title: String(raw.title || '').trim(),
+          description: String(raw.description || '').trim(),
+          status: ['OPEN', 'IN_REVIEW', 'RESOLVED'].indexOf(st) >= 0 ? st : 'OPEN',
+          photoDriveId: String(raw.photoDriveId || (prev ? prev.photoDriveId : '')).trim(),
+          photoUrl: String(raw.photoUrl || (prev ? prev.photoUrl : '')).trim(),
+          photoLocalPath: String(raw.photoLocalPath || (prev ? prev.photoLocalPath : '')).trim(),
+          reportedBy: String(raw.reportedBy || (prev ? prev.reportedBy : ctx.user.fullName)).trim(),
+          reportedAt: String(raw.reportedAt || (prev ? prev.reportedAt : nowFormatted_())).trim(),
+          resolutionNotes: String(raw.resolutionNotes || '').trim(),
+          resolvedBy: String(raw.resolvedBy || '').trim(),
+          resolvedAt: String(raw.resolvedAt || '').trim()
+        };
+      });
+    }
+
+    const mapInspectionRow = function (raw, prev) {
+      return {
+        id: String(raw.id).trim(),
+        poleId: String(raw.poleId || '').trim(),
+        poleNumber: String(raw.poleNumber || '').trim().toUpperCase(),
+        batchId: String(raw.batchId || '').trim(),
+        siteCode: String(raw.siteCode || '').trim().toUpperCase(),
+        pcaNumber: String(raw.pcaNumber || '').trim().toUpperCase(),
+        locationLotA: String(raw.locationLotA || '').trim(),
+        locationLotB: String(raw.locationLotB || '').trim(),
+        unitConstructedA: String(raw.unitConstructedA || '').trim(),
+        unitConstructedB: String(raw.unitConstructedB || '').trim(),
+        platePoleNumber: String(raw.platePoleNumber || '').trim(),
+        isCenterBetweenLots: String(raw.isCenterBetweenLots || '').trim(),
+        isOutsidePropertyLine: String(raw.isOutsidePropertyLine || '').trim(),
+        isVertical: String(raw.isVertical || '').trim(),
+        isAnchorRodCentered: String(raw.isAnchorRodCentered || '').trim(),
+        isAlleyArmParallel: String(raw.isAlleyArmParallel || '').trim(),
+        poleErectionDate: String(raw.poleErectionDate || '').trim(),
+        dateInspected: String(raw.dateInspected || '').trim(),
+        remarks: String(raw.remarks || '').trim(),
+        photoDriveId: String(raw.photoDriveId || (prev ? prev.photoDriveId : '')).trim(),
+        photoUrl: String(raw.photoUrl || (prev ? prev.photoUrl : '')).trim(),
+        photoLocalPath: String(raw.photoLocalPath || (prev ? prev.photoLocalPath : '')).trim(),
+        inspectedBy: String(raw.inspectedBy || ctx.user.fullName).trim(),
+        updatedAt: String(raw.updatedAt || nowFormatted_()).trim()
+      };
+    };
+
+    if (hasMod('FINAL_INSPECTION')) {
+      upsertTableById_(ss, CONFIG.TABS.FINAL_INSPECTIONS, payload.finalInspections, mapInspectionRow);
+    }
+
+    if (hasMod('POLE_AUDIT')) {
+      upsertTableById_(ss, CONFIG.TABS.POLE_AUDITS, payload.poleAudits, mapInspectionRow);
+    }
+
+    if (hasMod('ACCOUNT_MANAGEMENT')) {
+      upsertTableById_(ss, CONFIG.TABS.USERS, payload.users, function (raw, prev) {
+        const role = String(raw.role || (prev ? prev.role : 'PCO_INSPECTOR')).trim();
+        if (VALID_ROLES.indexOf(role) < 0) return null;
+        const activeBool = raw.active !== false && String(raw.active) !== 'false';
+        if (prev && prev.id === ctx.user.id && !activeBool) return null;
+        const incomingSalt = String(raw.passwordSalt || '').trim();
+        const incomingHash = String(raw.passwordHash || '').trim();
+        const finalSalt = incomingSalt || (prev ? prev.passwordSalt : '');
+        const finalHash = incomingHash || (prev ? prev.passwordHash : '');
+        if (!finalSalt || !finalHash) return null;
+        const modulesCsv = Array.isArray(raw.modules)
+          ? raw.modules.join(',')
+          : String(raw.modulesCsv || (prev ? prev.modulesCsv : 'DASHBOARD')).trim();
+        return {
+          id: String(raw.id).trim(),
+          username: String(raw.username || (prev ? prev.username : '')).trim().toLowerCase(),
+          email: String(raw.email || (prev ? prev.email : '')).trim().toLowerCase(),
+          fullName: String(raw.fullName || (prev ? prev.fullName : '')).trim(),
+          role: role,
+          passwordSalt: finalSalt,
+          passwordHash: finalHash,
+          active: String(activeBool),
+          modulesCsv: modulesCsv,
+          assignedSiteIdsCsv: prev ? prev.assignedSiteIdsCsv : '',
+          createdAt: String(raw.createdAt || (prev ? prev.createdAt : nowFormatted_())).trim()
+        };
+      });
+    }
+
+    return apiGetWorkspace(token);
+  } finally {
+    lock.releaseLock();
+  }
 }

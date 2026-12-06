@@ -171,8 +171,9 @@ class GoogleWorkspaceNetworkClient(
             val contentLen = response.body?.contentLength() ?: -1L
             val rxBytes = (if (contentLen > 0L) contentLen else response.peekBody(2L * 1024L * 1024L).bytes().size.toLong()) +
                 response.headers.byteCount()
-            val isUpload = url.contains("upload/drive/v3/files")
-            val isSheets = url.contains("sheets.googleapis.com")
+            val isAppsScript = url.contains("script.google.com") || url.contains("script.googleusercontent.com")
+            val isUpload = url.contains("upload/drive/v3/files") || (isAppsScript && reqBytes > 64_000L)
+            val isSheets = url.contains("sheets.googleapis.com") || isAppsScript
             onBytesTransferred?.invoke(reqBytes, rxBytes, isUpload, isSheets)
             response
         }

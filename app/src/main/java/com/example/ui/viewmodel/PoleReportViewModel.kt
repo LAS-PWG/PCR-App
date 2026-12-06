@@ -11,6 +11,7 @@ import com.example.data.local.WatermarkDetails
 import com.example.data.remote.AppUpdateChecker
 import com.example.data.remote.AppUpdateInfo
 import com.example.data.remote.GoogleSheetsMapper
+import com.example.data.repository.DrivePhotoUploadResult
 import com.example.data.repository.PoleReportRepository
 import com.example.domain.model.*
 import com.example.security.PasswordHasher
@@ -35,12 +36,14 @@ enum class NavTab(val route: String, val module: AppModule) {
 
 data class MainUiState(
     val isLoading: Boolean = true,
+    val isSigningIn: Boolean = false,
     val isSyncing: Boolean = false,
     val isUploadingPhoto: Boolean = false,
     val workspace: WorkspaceData = WorkspaceData(),
     val currentUser: UserAccount? = null,
     val selectedTab: NavTab = NavTab.DASHBOARD,
     val isGoogleConnected: Boolean = false,
+    val isAppsScriptConnected: Boolean = false,
     val googleEmail: String = "",
     val googleDisplayName: String = "",
     val isDeviceOnline: Boolean = true,
@@ -57,7 +60,7 @@ data class MainUiState(
     val availableUpdate: AppUpdateInfo? = null
 ) {
     val needsFirstRunSetup: Boolean
-        get() = !isLoading && workspace.users.isEmpty()
+        get() = false
 
     val availableTabs: List<NavTab>
         get() {
@@ -83,8 +86,17 @@ class PoleReportViewModel(application: Application) : AndroidViewModel(applicati
     private val repository = PoleReportRepository(application.applicationContext)
     private val networkMonitor = NetworkStatusMonitor(application.applicationContext)
 
-    // Keep short-lived Google OAuth access token strictly in memory (never written to plaintext prefs)
+    // Live Apps Script HMAC session token (persisted in private DataStore for 30-day field sessions)
+    private var appsScriptToken: String? = null
+
+    // Optional Google OAuth access token (kept in memory only)
     private var googleAccessToken: String? = null
+
+    private fun hasActiveCloudSync(): Boolean =
+        !appsScriptToken.isNullOrBlank() || !googleAccessToken.isNullOrBlank()
+
+    private fun activeAppsScriptUrl(): String =
+        _uiState.value.workspace.appsScriptApiUrl.trim().ifBlank { WorkspaceConfig.DEFAULT_APPS_SCRIPT_API_URL }
 
     private val _uiState = MutableStateFlow(MainUiState())
     val uiState: StateFlow<MainUiState> = _uiState.asStateFlow()
@@ -121,7 +133,7 @@ class PoleReportViewModel(application: Application) : AndroidViewModel(applicati
                 if (wasOffline && net.isOnline) {
                     val state = _uiState.value
                     // When internet returns and user is in default Online Mode with pending items, auto-sync
-                    if (!state.offlineFilingMode && state.hasAnyPendingOfflineData && !googleAccessToken.isNullOrBlank()) {
+                    if (!state.offlineFilingMode && state.hasAnyPendingOfflineData && hasActiveCloudSync()) {
                         syncPushToSheets(silent = false)
                     } else if (state.hasAnyPendingOfflineData) {
                         _uiState.update {
@@ -137,28 +149,54 @@ class PoleReportViewModel(application: Application) : AndroidViewModel(applicati
     private fun loadInitialState() {
         viewModelScope.launch {
             val loaded = repository.loadLocalWorkspace()
-            val workspace = if (loaded.webPortalUrl.isBlank()) {
-                loaded.copy(webPortalUrl = WorkspaceConfig.DEFAULT_WEB_PORTAL_URL)
-            } else loaded
+            val normalizedPortalUrl = when {
+                loaded.webPortalUrl.isBlank() || loaded.webPortalUrl.contains("script.google.com") ->
+                    WorkspaceConfig.DEFAULT_WEB_PORTAL_URL
+                else -> loaded.webPortalUrl
+            }
+            val workspace = loaded.copy(
+                appsScriptApiUrl = loaded.appsScriptApiUrl.ifBlank { WorkspaceConfig.DEFAULT_APPS_SCRIPT_API_URL },
+                webPortalUrl = normalizedPortalUrl,
+                githubRepo = loaded.githubRepo.ifBlank { "las-pwg/PCR-App" }
+            )
             val session = repository.loadSession()
+            val savedToken = session.appsScriptToken.trim()
+            if (savedToken.isNotBlank()) {
+                appsScriptToken = savedToken
+            }
             val activeUser = workspace.users.firstOrNull { it.id == session.activeUserId && it.active }
             val defaultTab = activeUser?.let { firstAllowedTab(it) } ?: NavTab.DASHBOARD
             val net = networkMonitor.readCurrentStatus()
+            val liveApiReady = activeUser != null && !appsScriptToken.isNullOrBlank()
+
             _uiState.update {
                 it.copy(
                     isLoading = false,
                     workspace = workspace,
                     currentUser = activeUser,
                     selectedTab = defaultTab,
-                    googleEmail = session.googleEmail,
-                    googleDisplayName = session.googleDisplayName,
+                    isGoogleConnected = liveApiReady,
+                    isAppsScriptConnected = liveApiReady,
+                    googleEmail = session.googleEmail.ifBlank { activeUser?.email.orEmpty() },
+                    googleDisplayName = session.googleDisplayName.ifBlank { activeUser?.fullName.orEmpty() },
                     offlineFilingMode = session.offlineFilingMode,
                     isDeviceOnline = net.isOnline,
                     networkTransportLabel = net.transportLabel,
+                    syncStatusMessage = if (liveApiReady) "Connected to Google Sheets & Drive" else "",
                     selectedProjectId = workspace.projects.firstOrNull()?.id,
                     selectedBatchId = workspace.batches.firstOrNull()?.id,
                     selectedPoleId = workspace.poles.firstOrNull()?.id
                 )
+            }
+
+            // Automatically sync on startup if signed in and online
+            if (liveApiReady && net.isOnline) {
+                val stateNow = _uiState.value
+                if (stateNow.hasAnyPendingOfflineData && !stateNow.offlineFilingMode) {
+                    syncPushToSheets(silent = true)
+                } else {
+                    syncPullFromSheets(silent = true)
+                }
             }
         }
     }
@@ -177,7 +215,7 @@ class PoleReportViewModel(application: Application) : AndroidViewModel(applicati
                 )
             }
             val state = _uiState.value
-            if (!enabled && state.isDeviceOnline && state.hasAnyPendingOfflineData && !googleAccessToken.isNullOrBlank()) {
+            if (!enabled && state.isDeviceOnline && state.hasAnyPendingOfflineData && hasActiveCloudSync()) {
                 syncPushToSheets(silent = false)
             }
         }
@@ -297,43 +335,125 @@ class PoleReportViewModel(application: Application) : AndroidViewModel(applicati
             return
         }
         viewModelScope.launch {
-            val user = _uiState.value.workspace.users.firstOrNull {
-                it.username.equals(cleanId, ignoreCase = true) ||
-                    (it.email.isNotBlank() && it.email.equals(cleanId, ignoreCase = true))
+            val isOnline = _uiState.value.isDeviceOnline
+            if (isOnline) {
+                _uiState.update {
+                    it.copy(
+                        isSigningIn = true,
+                        isSyncing = true,
+                        syncStatusMessage = "Signing in & connecting to Google Sheets..."
+                    )
+                }
+                val liveResult = repository.loginViaAppsScript(
+                    apiUrl = activeAppsScriptUrl(),
+                    identifier = cleanId,
+                    password = password,
+                    currentLocal = _uiState.value.workspace
+                )
+                liveResult.onSuccess { authRes ->
+                    appsScriptToken = authRes.token
+                    val ws = authRes.workspace
+                    _uiState.update { state ->
+                        state.copy(
+                            isSigningIn = false,
+                            isSyncing = false,
+                            isGoogleConnected = true,
+                            isAppsScriptConnected = true,
+                            googleEmail = authRes.user.email.ifBlank { state.googleEmail },
+                            googleDisplayName = authRes.user.fullName,
+                            workspace = ws,
+                            currentUser = authRes.user,
+                            selectedTab = firstAllowedTab(authRes.user),
+                            selectedProjectId = state.selectedProjectId ?: ws.projects.firstOrNull()?.id,
+                            selectedBatchId = state.selectedBatchId ?: ws.batches.firstOrNull()?.id,
+                            selectedPoleId = state.selectedPoleId ?: ws.poles.firstOrNull()?.id,
+                            syncStatusMessage = "Connected to Google Sheets & Drive (${ws.lastSyncedAt})",
+                            snackbarMessage = "Signed in as ${authRes.user.fullName} (${authRes.user.role.shortLabel}) • Live Sheet synced"
+                        )
+                    }
+                    return@launch
+                }.onFailure { err ->
+                    val errMsg = err.localizedMessage ?: "Sign-in failed."
+                    val isExplicitAuthRejection = errMsg.contains("password", ignoreCase = true) ||
+                        errMsg.contains("not found", ignoreCase = true) ||
+                        errMsg.contains("deactivated", ignoreCase = true) ||
+                        errMsg.contains("restricted", ignoreCase = true)
+                    if (isExplicitAuthRejection) {
+                        _uiState.update {
+                            it.copy(isSigningIn = false, isSyncing = false, errorMessage = errMsg)
+                        }
+                        return@launch
+                    }
+                    // Transient network failure: attempt local offline fallback if cached on this phone
+                    val offlineUser = verifyLocalCachedCredentials(cleanId, password)
+                    if (offlineUser != null) {
+                        repository.saveActiveUserId(offlineUser.id)
+                        _uiState.update {
+                            it.copy(
+                                isSigningIn = false,
+                                isSyncing = false,
+                                currentUser = offlineUser,
+                                selectedTab = firstAllowedTab(offlineUser),
+                                snackbarMessage = "Cloud unreachable — signed in using local offline cache"
+                            )
+                        }
+                        return@launch
+                    }
+                    _uiState.update {
+                        it.copy(isSigningIn = false, isSyncing = false, errorMessage = errMsg)
+                    }
+                    return@launch
+                }
             }
-            if (user == null) {
-                _uiState.update { it.copy(errorMessage = "Account not found. Pull from Google Sheets or ask your Admin.") }
+
+            // Offline sign-in using previously cached verifier on this device
+            val cachedUser = verifyLocalCachedCredentials(cleanId, password)
+            if (cachedUser == null) {
+                val msg = if (_uiState.value.workspace.users.isEmpty()) {
+                    "Device is offline. Connect to the internet to sign in with your Google Sheet account."
+                } else {
+                    "Offline sign-in failed. Check your credentials or connect online to sync."
+                }
+                _uiState.update { it.copy(errorMessage = msg) }
                 return@launch
             }
-            if (!user.active) {
-                _uiState.update { it.copy(errorMessage = "This account is deactivated. Contact your System Administrator.") }
-                return@launch
-            }
-            val valid = withContext(Dispatchers.Default) {
-                PasswordHasher.verifyPassword(password.toCharArray(), user.passwordSalt, user.passwordHash)
-            }
-            if (!valid) {
-                _uiState.update { it.copy(errorMessage = "Incorrect password.") }
-                return@launch
-            }
-            repository.saveActiveUserId(user.id)
+            repository.saveActiveUserId(cachedUser.id)
             _uiState.update {
                 it.copy(
-                    currentUser = user,
-                    selectedTab = firstAllowedTab(user),
-                    snackbarMessage = "Signed in as ${user.fullName} (${user.role.shortLabel})"
+                    currentUser = cachedUser,
+                    selectedTab = firstAllowedTab(cachedUser),
+                    snackbarMessage = "Signed in offline as ${cachedUser.fullName} (${cachedUser.role.shortLabel})"
                 )
             }
         }
     }
 
+    private suspend fun verifyLocalCachedCredentials(cleanId: String, password: String): UserAccount? {
+        val user = _uiState.value.workspace.users.firstOrNull {
+            it.active && (
+                it.username.equals(cleanId, ignoreCase = true) ||
+                    (it.email.isNotBlank() && it.email.equals(cleanId, ignoreCase = true))
+                )
+        } ?: return null
+        if (user.passwordSalt.isBlank() || user.passwordHash.isBlank()) return null
+        val valid = withContext(Dispatchers.Default) {
+            PasswordHasher.verifyPassword(password.toCharArray(), user.passwordSalt, user.passwordHash)
+        }
+        return if (valid) user else null
+    }
+
     fun signOut() {
         viewModelScope.launch {
+            appsScriptToken = null
+            googleAccessToken = null
             repository.clearSession()
             _uiState.update {
                 it.copy(
                     currentUser = null,
+                    isGoogleConnected = false,
+                    isAppsScriptConnected = false,
                     selectedTab = NavTab.DASHBOARD,
+                    syncStatusMessage = "",
                     snackbarMessage = "Signed out."
                 )
             }
@@ -450,43 +570,57 @@ class PoleReportViewModel(application: Application) : AndroidViewModel(applicati
 
     fun disconnectGoogle() {
         googleAccessToken = null
+        val keepAppsScript = !appsScriptToken.isNullOrBlank()
         _uiState.update {
             it.copy(
-                isGoogleConnected = false,
-                syncStatusMessage = "Disconnected from Google OAuth",
+                isGoogleConnected = keepAppsScript,
+                syncStatusMessage = if (keepAppsScript) "Connected via Live Sheet API" else "Disconnected",
                 snackbarMessage = "Google OAuth session cleared"
             )
         }
     }
 
-    fun syncPullFromSheets() {
+    fun syncPullFromSheets(silent: Boolean = false) {
         if (!_uiState.value.isDeviceOnline) {
-            _uiState.update { it.copy(errorMessage = "Device is offline. Reconnect to internet to pull from Google Sheets.") }
+            if (!silent) {
+                _uiState.update { it.copy(errorMessage = "Device is offline. Reconnect to internet to pull from Google Sheets.") }
+            }
             return
         }
-        val token = googleAccessToken
-        if (token.isNullOrBlank()) {
-            _uiState.update { it.copy(errorMessage = "Authorize Google Sheets & Drive first.") }
+        val scriptToken = appsScriptToken
+        val oauthToken = googleAccessToken
+        if (scriptToken.isNullOrBlank() && oauthToken.isNullOrBlank()) {
+            if (!silent) {
+                _uiState.update { it.copy(errorMessage = "Sign in online to connect with Google Sheets & Drive.") }
+            }
             return
         }
         viewModelScope.launch {
             _uiState.update { it.copy(isSyncing = true, syncStatusMessage = "Pulling latest rows from Google Sheets...") }
-            val result = repository.pullFromGoogleSheets(token, _uiState.value.workspace)
+            val result = if (!scriptToken.isNullOrBlank()) {
+                repository.pullViaAppsScript(activeAppsScriptUrl(), scriptToken, _uiState.value.workspace)
+            } else {
+                repository.pullFromGoogleSheets(oauthToken!!, _uiState.value.workspace)
+            }
             result.onSuccess { updated ->
                 val refreshedUser = _uiState.value.currentUser?.let { cur ->
                     updated.users.firstOrNull { it.id == cur.id } ?: cur
                 }
-                _uiState.update {
-                    it.copy(
+                _uiState.update { state ->
+                    state.copy(
                         isSyncing = false,
+                        isGoogleConnected = true,
                         workspace = updated,
                         currentUser = refreshedUser,
+                        selectedProjectId = state.selectedProjectId ?: updated.projects.firstOrNull()?.id,
+                        selectedBatchId = state.selectedBatchId ?: updated.batches.firstOrNull()?.id,
+                        selectedPoleId = state.selectedPoleId ?: updated.poles.firstOrNull()?.id,
                         syncStatusMessage = "Synced at ${updated.lastSyncedAt}",
-                        snackbarMessage = "Pulled ${updated.poles.size} poles & ${updated.issues.size} issues from Google Sheets"
+                        snackbarMessage = if (silent) state.snackbarMessage else "Pulled ${updated.poles.size} poles & ${updated.issues.size} issues from Google Sheets"
                     )
                 }
             }.onFailure { err ->
-                _uiState.update { it.copy(isSyncing = false, errorMessage = err.localizedMessage ?: "Pull failed") }
+                handleCloudSyncError(err, silent = silent, fallbackPrefix = "Pull failed")
             }
         }
     }
@@ -498,10 +632,11 @@ class PoleReportViewModel(application: Application) : AndroidViewModel(applicati
             }
             return
         }
-        val token = googleAccessToken
-        if (token.isNullOrBlank()) {
+        val scriptToken = appsScriptToken
+        val oauthToken = googleAccessToken
+        if (scriptToken.isNullOrBlank() && oauthToken.isNullOrBlank()) {
             if (!silent) {
-                _uiState.update { it.copy(errorMessage = "Authorize Google Sheets & Drive first to push pending data.") }
+                _uiState.update { it.copy(errorMessage = "Sign in online to push pending data to Google Sheets & Drive.") }
             }
             return
         }
@@ -511,13 +646,17 @@ class PoleReportViewModel(application: Application) : AndroidViewModel(applicati
                 it.copy(
                     isSyncing = true,
                     syncStatusMessage = if (pendingPhotos > 0) {
-                        "Uploading $pendingPhotos queued photo(s) & pushing Sheets..."
+                        "Uploading $pendingPhotos queued photo(s) & syncing Sheets..."
                     } else {
-                        "Pushing updates to Google Sheets..."
+                        "Syncing updates with Google Sheets..."
                     }
                 )
             }
-            val result = repository.syncPendingPhotosAndPush(token, _uiState.value.workspace)
+            val result = if (!scriptToken.isNullOrBlank()) {
+                repository.syncPendingPhotosAndPushViaAppsScript(activeAppsScriptUrl(), scriptToken, _uiState.value.workspace)
+            } else {
+                repository.syncPendingPhotosAndPush(oauthToken!!, _uiState.value.workspace)
+            }
             result.onSuccess { outcome ->
                 val photoSummary = when {
                     outcome.photosUploaded > 0 && outcome.photosFailed > 0 ->
@@ -525,24 +664,43 @@ class PoleReportViewModel(application: Application) : AndroidViewModel(applicati
                     outcome.photosUploaded > 0 ->
                         "${outcome.photosUploaded} queued photo(s) uploaded to Drive & Sheet synced"
                     else ->
-                        "All tables synced to Google Sheets"
+                        "All tables synced with Google Sheets"
+                }
+                val refreshedUser = _uiState.value.currentUser?.let { cur ->
+                    outcome.workspace.users.firstOrNull { it.id == cur.id } ?: cur
                 }
                 _uiState.update {
                     it.copy(
                         isSyncing = false,
+                        isGoogleConnected = true,
                         workspace = outcome.workspace,
+                        currentUser = refreshedUser,
                         syncStatusMessage = "Synced at ${outcome.workspace.lastSyncedAt}",
                         snackbarMessage = if (silent) it.snackbarMessage else photoSummary
                     )
                 }
             }.onFailure { err ->
-                _uiState.update {
-                    it.copy(
-                        isSyncing = false,
-                        errorMessage = if (silent) it.errorMessage else (err.localizedMessage ?: "Push failed — data kept safely offline.")
-                    )
-                }
+                handleCloudSyncError(err, silent = silent, fallbackPrefix = "Sync failed — data kept safely offline.")
             }
+        }
+    }
+
+    private fun handleCloudSyncError(err: Throwable, silent: Boolean, fallbackPrefix: String) {
+        val msg = err.localizedMessage ?: fallbackPrefix
+        val isExpired = msg.contains("Session expired", ignoreCase = true) ||
+            msg.contains("Invalid session", ignoreCase = true) ||
+            msg.contains("Unauthorized", ignoreCase = true)
+        if (isExpired) {
+            appsScriptToken = null
+            viewModelScope.launch { repository.saveAppsScriptToken("") }
+        }
+        _uiState.update {
+            it.copy(
+                isSyncing = false,
+                isGoogleConnected = if (isExpired) !googleAccessToken.isNullOrBlank() else it.isGoogleConnected,
+                isAppsScriptConnected = if (isExpired) false else it.isAppsScriptConnected,
+                errorMessage = if (silent) it.errorMessage else msg
+            )
         }
     }
 
@@ -826,13 +984,9 @@ class PoleReportViewModel(application: Application) : AndroidViewModel(applicati
                 }
                 if (copied != null) {
                     localPath = copied.absolutePath
-                    val token = googleAccessToken
-                    if (shouldSyncOnlineNow() && !token.isNullOrBlank()) {
-                        val up = repository.uploadPhotoToGoogleDrive(token, _uiState.value.workspace.driveFolderId, copied)
-                        up.onSuccess { res ->
-                            driveId = res.driveFileId
-                            driveUrl = res.webViewLink
-                        }
+                    uploadPhotoIfOnline(copied)?.onSuccess { res ->
+                        driveId = res.driveFileId
+                        driveUrl = res.webViewLink
                     }
                 }
                 _uiState.update { it.copy(isUploadingPhoto = false) }
@@ -974,9 +1128,8 @@ class PoleReportViewModel(application: Application) : AndroidViewModel(applicati
                 }
                 if (stampedFile != null) {
                     localPath = stampedFile.absolutePath
-                    val token = googleAccessToken
-                    if (shouldSyncOnlineNow() && !token.isNullOrBlank()) {
-                        val up = repository.uploadPhotoToGoogleDrive(token, _uiState.value.workspace.driveFolderId, stampedFile)
+                    val up = uploadPhotoIfOnline(stampedFile)
+                    if (up != null) {
                         up.onSuccess { res ->
                             driveId = res.driveFileId
                             driveUrl = res.webViewLink
@@ -989,7 +1142,7 @@ class PoleReportViewModel(application: Application) : AndroidViewModel(applicati
                     } else if (!_uiState.value.isDeviceOnline) {
                         uploadNote = " • No internet — queued locally for sync"
                     } else {
-                        uploadNote = " • Watermarked photo saved locally (Connect Google to sync)"
+                        uploadNote = " • Watermarked photo saved locally (Sign in online to sync)"
                     }
                 }
                 _uiState.update { it.copy(isUploadingPhoto = false) }
@@ -1073,14 +1226,9 @@ class PoleReportViewModel(application: Application) : AndroidViewModel(applicati
                 }
                 if (stamped != null) {
                     localPath = stamped.absolutePath
-                    if (shouldSyncOnlineNow()) {
-                        googleAccessToken?.takeIf { it.isNotBlank() }?.let { token ->
-                            repository.uploadPhotoToGoogleDrive(token, _uiState.value.workspace.driveFolderId, stamped)
-                                .onSuccess { res ->
-                                    driveId = res.driveFileId
-                                    driveUrl = res.webViewLink
-                                }
-                        }
+                    uploadPhotoIfOnline(stamped)?.onSuccess { res ->
+                        driveId = res.driveFileId
+                        driveUrl = res.webViewLink
                     }
                 }
                 _uiState.update { it.copy(isUploadingPhoto = false) }
@@ -1176,14 +1324,9 @@ class PoleReportViewModel(application: Application) : AndroidViewModel(applicati
                 }
                 if (stamped != null) {
                     localPath = stamped.absolutePath
-                    if (shouldSyncOnlineNow()) {
-                        googleAccessToken?.takeIf { it.isNotBlank() }?.let { token ->
-                            repository.uploadPhotoToGoogleDrive(token, _uiState.value.workspace.driveFolderId, stamped)
-                                .onSuccess { res ->
-                                    driveId = res.driveFileId
-                                    driveUrl = res.webViewLink
-                                }
-                        }
+                    uploadPhotoIfOnline(stamped)?.onSuccess { res ->
+                        driveId = res.driveFileId
+                        driveUrl = res.webViewLink
                     }
                 }
                 _uiState.update { it.copy(isUploadingPhoto = false) }
@@ -1274,14 +1417,9 @@ class PoleReportViewModel(application: Application) : AndroidViewModel(applicati
                 }
                 if (stamped != null) {
                     localPath = stamped.absolutePath
-                    if (shouldSyncOnlineNow()) {
-                        googleAccessToken?.takeIf { it.isNotBlank() }?.let { token ->
-                            repository.uploadPhotoToGoogleDrive(token, _uiState.value.workspace.driveFolderId, stamped)
-                                .onSuccess { res ->
-                                    driveId = res.driveFileId
-                                    driveUrl = res.webViewLink
-                                }
-                        }
+                    uploadPhotoIfOnline(stamped)?.onSuccess { res ->
+                        driveId = res.driveFileId
+                        driveUrl = res.webViewLink
                     }
                 }
                 _uiState.update { it.copy(isUploadingPhoto = false) }
@@ -1472,24 +1610,46 @@ class PoleReportViewModel(application: Application) : AndroidViewModel(applicati
     private fun shouldSyncOnlineNow(): Boolean =
         !_uiState.value.offlineFilingMode && _uiState.value.isDeviceOnline
 
+    private suspend fun uploadPhotoIfOnline(file: File): Result<DrivePhotoUploadResult>? {
+        if (!shouldSyncOnlineNow()) return null
+        val scriptToken = appsScriptToken
+        if (!scriptToken.isNullOrBlank()) {
+            return repository.uploadPhotoViaAppsScript(activeAppsScriptUrl(), scriptToken, file)
+        }
+        val oauthToken = googleAccessToken
+        if (!oauthToken.isNullOrBlank()) {
+            return repository.uploadPhotoToGoogleDrive(oauthToken, _uiState.value.workspace.driveFolderId, file)
+        }
+        return null
+    }
+
     private fun autoSyncIfConnected(workspace: WorkspaceData) {
-        val token = googleAccessToken
-        if (token.isNullOrBlank() || !shouldSyncOnlineNow()) return
+        val scriptToken = appsScriptToken
+        val oauthToken = googleAccessToken
+        if ((scriptToken.isNullOrBlank() && oauthToken.isNullOrBlank()) || !shouldSyncOnlineNow()) return
         viewModelScope.launch {
             _uiState.update { it.copy(isSyncing = true) }
-            repository.syncPendingPhotosAndPush(token, workspace)
-                .onSuccess { outcome ->
-                    _uiState.update {
-                        it.copy(
-                            isSyncing = false,
-                            workspace = outcome.workspace,
-                            syncStatusMessage = "Synced at ${outcome.workspace.lastSyncedAt}"
-                        )
-                    }
+            val res = if (!scriptToken.isNullOrBlank()) {
+                repository.syncPendingPhotosAndPushViaAppsScript(activeAppsScriptUrl(), scriptToken, workspace)
+            } else {
+                repository.syncPendingPhotosAndPush(oauthToken!!, workspace)
+            }
+            res.onSuccess { outcome ->
+                val refreshedUser = _uiState.value.currentUser?.let { cur ->
+                    outcome.workspace.users.firstOrNull { it.id == cur.id } ?: cur
                 }
-                .onFailure {
-                    _uiState.update { it.copy(isSyncing = false) }
+                _uiState.update {
+                    it.copy(
+                        isSyncing = false,
+                        isGoogleConnected = true,
+                        workspace = outcome.workspace,
+                        currentUser = refreshedUser,
+                        syncStatusMessage = "Synced at ${outcome.workspace.lastSyncedAt}"
+                    )
                 }
+            }.onFailure { err ->
+                handleCloudSyncError(err, silent = true, fallbackPrefix = "Auto-sync failed")
+            }
         }
     }
 }
