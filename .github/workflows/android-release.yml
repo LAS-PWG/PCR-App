@@ -92,6 +92,28 @@ jobs:
           body: ${{ steps.ver.outputs.notes }}
           files: PoleReport-${{ steps.ver.outputs.tag }}.apk
 
+      - name: Check Firebase App Distribution secrets
+        id: fb_check
+        env:
+          FB_APP_ID: ${{ secrets.FIREBASE_APP_ID }}
+          FB_SA: ${{ secrets.FIREBASE_SERVICE_ACCOUNT }}
+        run: |
+          if [ -n "$FB_APP_ID" ] && [ -n "$FB_SA" ]; then
+            echo "enabled=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "enabled=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Upload APK to Firebase App Distribution
+        if: steps.fb_check.outputs.enabled == 'true'
+        uses: wzieba/Firebase-Distribution-Github-Action@v1
+        with:
+          appId: ${{ secrets.FIREBASE_APP_ID }}
+          serviceCredentialsFileContent: ${{ secrets.FIREBASE_SERVICE_ACCOUNT }}
+          groups: pwg-pco-team
+          file: PoleReport-${{ steps.ver.outputs.tag }}.apk
+          releaseNotes: ${{ steps.ver.outputs.notes }}
+
       - name: Update docs/version.json for Web Portal & App Updater
         env:
           VERSION_CODE: ${{ steps.ver.outputs.version_code }}

@@ -76,6 +76,17 @@ To let the GitHub Pages portal talk to it:
 
 ---
 
+## Step 5: Automatic Push to Phones via Firebase App Distribution (Optional, 100% Free)
+1. In **Firebase Console** (`gen-lang-client-0326718647`), register Android app `com.aistudio.polereport.mrxkqv` and copy its **App ID** (looks like `1:975538038265:android:...`).
+2. Under **App Distribution → Testers & Groups**, create a group named **`pwg-pco-team`** and add your PWG & PCO emails.
+3. Under **Project Settings → Service accounts → Generate new private key**, download the JSON key file. *(Never commit this file to GitHub!)*
+4. In your GitHub repo → **Settings → Secrets and variables → Actions**, add two repository secrets:
+   - `FIREBASE_APP_ID`: your Firebase Android App ID
+   - `FIREBASE_SERVICE_ACCOUNT`: paste the full contents of the downloaded JSON key
+5. Now every time you run **Build & Publish Android APK Release** in GitHub Actions, GitHub builds the APK and automatically pushes it to your team's phones via Firebase **App Tester**!
+
+---
+
 ## Optional: Signed Release APKs on GitHub
 By default, the workflow builds a debug-signed APK using the repo's consistent `debug.keystore` so in-place updates work across devices without uninstalling. For Play Store / production release signing, add three repository secrets under **Settings → Secrets and variables → Actions**:
 - `KEYSTORE_BASE64`: base64 of your `.jks` upload keystore
