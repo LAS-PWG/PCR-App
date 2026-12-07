@@ -594,9 +594,13 @@ function apiSavePole(token, payload) {
   if (payload.imageBase64 && payload.imageMimeType) {
     const allowedMimes = ['image/jpeg', 'image/png', 'image/webp'];
     const mime = allowedMimes.indexOf(payload.imageMimeType) >= 0 ? payload.imageMimeType : 'image/jpeg';
-    const folder = DriveApp.getFolderById(CONFIG.DRIVE_FOLDER_ID);
+    const ext = mime === 'image/png' ? '.png' : mime === 'image/webp' ? '.webp' : '.jpg';
     const bytes = Utilities.base64Decode(payload.imageBase64);
-    const safeName = 'PWG_REF_' + poleNo.replace(/[^A-Za-z0-9_-]/g, '_') + '_' + Date.now() + '.jpg';
+    if (bytes.length > 10 * 1024 * 1024) {
+      throw new Error('Reference image exceeds the 10 MB upload limit.');
+    }
+    const folder = DriveApp.getFolderById(CONFIG.DRIVE_FOLDER_ID);
+    const safeName = 'PWG_REF_' + poleNo.replace(/[^A-Za-z0-9_-]/g, '_') + '_' + Date.now() + ext;
     const blob = Utilities.newBlob(bytes, mime, safeName);
     const file = folder.createFile(blob);
     driveId = file.getId();

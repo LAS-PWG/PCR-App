@@ -7,7 +7,7 @@
   <link rel="icon" href="favicon.ico" sizes="any" />
   <link rel="icon" type="image/png" href="favicon.png" />
   <link rel="apple-touch-icon" href="apple-touch-icon.png" />
-  <link rel="stylesheet" href="styles.css?v=5" />
+  <link rel="stylesheet" href="styles.css?v=6" />
   <script>
     (function () {
       try {
@@ -362,9 +362,40 @@
           <div class="checkbox-row"><input id="poleGuying" type="checkbox" /><span>Support: With Guying</span></div>
           <div class="checkbox-row"><input id="poleAlleyArm" type="checkbox" /><span>Accessory: With Alley Arm</span></div>
           <div class="checkbox-row"><input id="poleTransformer" type="checkbox" /><span>Transformer: With Transformer</span></div>
-          <label>Upload Pole Image / Screenshot (saved directly to Google Drive)</label>
-          <input id="poleImageFile" type="file" accept="image/*" />
-          <button class="btn" onclick="submitSavePole()">Save Pole to GSheet &amp; Drive</button>
+          <label>Pole Reference Image / Screenshot (saved directly to Google Drive)</label>
+          <div id="poleImageDropzone" class="img-dropzone" tabindex="0" role="button" aria-label="Upload pole reference image via file explorer, drag and drop, or paste">
+            <input id="poleImageFile" type="file" accept="image/png,image/jpeg,image/webp,image/*" class="hidden" />
+            <div class="img-dropzone-empty">
+              <div class="img-dropzone-icon" aria-hidden="true">
+                <svg width="28" height="28" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                  <rect x="3" y="3" width="18" height="18" rx="2" ry="2"></rect>
+                  <circle cx="8.5" cy="8.5" r="1.5"></circle>
+                  <polyline points="21 15 16 10 5 21"></polyline>
+                </svg>
+              </div>
+              <div class="img-dropzone-title">Drop image here, browse files, or paste screenshot</div>
+              <div class="img-dropzone-hint">Supports File Explorer, Drag &amp; Drop, or Snipping Tool <kbd>Ctrl+V</kbd> (JPG / PNG / WEBP, max 10 MB)</div>
+              <div class="img-dropzone-actions">
+                <button type="button" class="btn btn-outline btn-sm" data-dz-browse>Browse Files</button>
+                <button type="button" class="btn btn-outline btn-sm" data-dz-paste>Paste Snip / Clipboard</button>
+              </div>
+            </div>
+            <div class="img-preview-box hidden">
+              <img class="img-preview-thumb" alt="Selected pole reference preview" />
+              <div class="img-preview-meta">
+                <div>
+                  <span class="img-source-badge" data-dz-source></span>
+                  <span data-dz-filename style="margin-left:6px;font-weight:600;color:var(--ink);"></span>
+                  <span data-dz-size style="margin-left:6px;"></span>
+                </div>
+                <div class="row-gap">
+                  <button type="button" class="btn btn-outline btn-sm" data-dz-browse>Change</button>
+                  <button type="button" class="btn btn-outline btn-sm" data-dz-clear>Remove</button>
+                </div>
+              </div>
+            </div>
+          </div>
+          <button id="savePoleBtn" class="btn" onclick="submitSavePole()">Save Pole to GSheet &amp; Drive</button>
         </div>
 
         <div class="card">
@@ -387,7 +418,24 @@
       </div>
 
       <div class="card">
-        <h3 class="section-title">Registered Poles</h3>
+        <div class="poles-toolbar">
+          <div class="row-gap" style="align-items:center;">
+            <h3 class="section-title" style="margin:0;">Registered Poles</h3>
+            <span id="polesMissingCount" class="pill pill-review hidden"></span>
+          </div>
+          <div class="poles-filters">
+            <select id="polesBatchFilter" aria-label="Filter poles by batch" onchange="renderPolesTable()"></select>
+            <select id="polesPhotoFilter" aria-label="Filter poles by photo status" onchange="renderPolesTable()">
+              <option value="ALL">All Photos</option>
+              <option value="MISSING">Missing Photo Only</option>
+              <option value="HAS_PHOTO">With Photo Only</option>
+            </select>
+            <input id="polesSearchInput" type="text" placeholder="Search Pole or PCA..." oninput="renderPolesTable()" />
+          </div>
+        </div>
+        <p class="muted" style="margin:0 0 8px;">
+          Bulk-uploaded poles can be given reference photos anytime: click <strong>+ Add Photo</strong> on any row (or drag &amp; drop an image onto a row) to browse, drop, or paste a Snipping Tool screenshot.
+        </p>
         <div class="table-wrap"><table id="polesTable"></table></div>
       </div>
     </section>
@@ -551,6 +599,60 @@
     </section>
   </main>
 
+  <!-- Registered Pole Reference Photo Upload Modal -->
+  <div id="polePhotoModal" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="polePhotoModalTitle" onclick="if (event.target === this) closePolePhotoModal()">
+    <div class="modal-card">
+      <div class="modal-header">
+        <div>
+          <h3 id="polePhotoModalTitle" class="section-title" style="margin:0;">Attach Pole Reference Photo</h3>
+          <p class="muted" style="margin:4px 0 0;">Upload via File Explorer, Drag &amp; Drop, or Snipping Tool <span class="mono">Ctrl+V</span>.</p>
+        </div>
+        <button type="button" class="modal-close-btn" aria-label="Close modal" onclick="closePolePhotoModal()">&times;</button>
+      </div>
+
+      <div id="polePhotoModalSummary" class="modal-pole-summary"></div>
+
+      <div id="modalPhotoDropzone" class="img-dropzone" tabindex="0" role="button" aria-label="Upload pole photo via file explorer, drag and drop, or paste">
+        <input id="modalPoleImageFile" type="file" accept="image/png,image/jpeg,image/webp,image/*" class="hidden" />
+        <div class="img-dropzone-empty">
+          <div class="img-dropzone-icon" aria-hidden="true">
+            <svg width="30" height="30" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+              <rect x="3" y="3" width="18" height="18" rx="2" ry="2"></rect>
+              <circle cx="8.5" cy="8.5" r="1.5"></circle>
+              <polyline points="21 15 16 10 5 21"></polyline>
+            </svg>
+          </div>
+          <div class="img-dropzone-title">Drop photo here, browse files, or press Ctrl+V</div>
+          <div class="img-dropzone-hint">Copied from Windows Snipping Tool (<kbd>Win+Shift+S</kbd>)? Just press <kbd>Ctrl+V</kbd> right now!</div>
+          <div class="img-dropzone-actions">
+            <button type="button" class="btn btn-outline btn-sm" data-dz-browse>Browse Files</button>
+            <button type="button" class="btn btn-outline btn-sm" data-dz-paste>Paste Snip / Clipboard</button>
+          </div>
+        </div>
+        <div class="img-preview-box hidden">
+          <img class="img-preview-thumb" alt="Pole reference photo preview" />
+          <div class="img-preview-meta">
+            <div>
+              <span class="img-source-badge" data-dz-source></span>
+              <span data-dz-filename style="margin-left:6px;font-weight:600;color:var(--ink);"></span>
+              <span data-dz-size style="margin-left:6px;"></span>
+            </div>
+            <div class="row-gap">
+              <button type="button" class="btn btn-outline btn-sm" data-dz-browse>Change</button>
+              <button type="button" class="btn btn-outline btn-sm" data-dz-clear>Remove</button>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <div class="modal-footer">
+        <button type="button" class="btn btn-outline" onclick="closePolePhotoModal()">Cancel</button>
+        <button type="button" id="modalUploadNextBtn" class="btn btn-amber hidden" onclick="submitModalPolePhoto(true)">Upload &amp; Next Missing</button>
+        <button type="button" id="modalUploadBtn" class="btn" onclick="submitModalPolePhoto(false)">Upload Photo to Drive</button>
+      </div>
+    </div>
+  </div>
+
   <footer class="site-footer no-print">
     <span>Created By: Engr Louie Sarmiento - 2026</span>
     <span class="footer-sep">•</span>
@@ -560,6 +662,6 @@
   </footer>
 
   <div id="toast" class="toast hidden"></div>
-  <script src="app.js?v=5"></script>
+  <script src="app.js?v=6"></script>
 </body>
 </html>

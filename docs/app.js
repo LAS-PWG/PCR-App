@@ -34,6 +34,272 @@ let sessionToken = null;
 let needsSetup = false;
 let workspace = null;
 let currentIssueFilter = 'ALL';
+let poleFormDropzone = null;
+let modalPhotoDropzone = null;
+let activePhotoModalPoleId = null;
+
+const MAX_IMAGE_BYTES = 10 * 1024 * 1024;
+const ALLOWED_IMAGE_MIMES = ['image/jpeg', 'image/png', 'image/webp'];
+
+function formatFileSize(bytes) {
+  if (!bytes || bytes < 1024) return (bytes || 0) + ' B';
+  if (bytes < 1024 * 1024) return (bytes / 1024).toFixed(1) + ' KB';
+  return (bytes / (1024 * 1024)).toFixed(2) + ' MB';
+}
+
+function normalizeImageFileToPayload(file) {
+  return new Promise((resolve, reject) => {
+    if (!file) return reject(new Error('No image selected.'));
+    const mime = (file.type || '').toLowerCase();
+    if (!mime.startsWith('image/')) {
+      return reject(new Error('Please select or paste an image file (JPG, PNG, or WEBP).'));
+    }
+    if (file.size > MAX_IMAGE_BYTES) {
+      return reject(new Error('Image exceeds the 10 MB upload limit.'));
+    }
+    const reader = new FileReader();
+    reader.onerror = () => reject(new Error('Could not read image data.'));
+    reader.onload = () => {
+      const dataUrl = String(reader.result || '');
+      if (!dataUrl.startsWith('data:image/')) {
+        return reject(new Error('Invalid image format.'));
+      }
+      if (ALLOWED_IMAGE_MIMES.includes(mime)) {
+        return resolve({
+          dataUrl,
+          base64: dataUrl.split(',')[1],
+          mimeType: mime,
+          name: file.name || ('screenshot_' + Date.now() + (mime === 'image/png' ? '.png' : '.jpg')),
+          size: file.size
+        });
+      }
+      // Convert other image formats (e.g. BMP/GIF) cleanly to PNG via offscreen canvas
+      const img = new Image();
+      img.onload = () => {
+        const canvas = document.createElement('canvas');
+        canvas.width = img.naturalWidth || img.width;
+        canvas.height = img.naturalHeight || img.height;
+        const ctx = canvas.getContext('2d');
+        ctx.drawImage(img, 0, 0);
+        const pngDataUrl = canvas.toDataURL('image/png');
+        resolve({
+          dataUrl: pngDataUrl,
+          base64: pngDataUrl.split(',')[1],
+          mimeType: 'image/png',
+          name: (file.name ? file.name.replace(/\.[^.]+$/, '') : 'screenshot_' + Date.now()) + '.png',
+          size: Math.round((pngDataUrl.length * 3) / 4)
+        });
+      };
+      img.onerror = () => reject(new Error('Unsupported image format. Please use JPG, PNG, or WEBP.'));
+      img.src = dataUrl;
+    };
+    reader.readAsDataURL(file);
+  });
+}
+
+function createImageDropzone(zoneId, inputId) {
+  const zone = document.getElementById(zoneId);
+  const input = document.getElementById(inputId);
+  if (!zone || !input) return null;
+
+  const emptyBox = zone.querySelector('.img-dropzone-empty');
+  const previewBox = zone.querySelector('.img-preview-box');
+  const previewImg = zone.querySelector('.img-preview-thumb');
+  const sourceBadge = zone.querySelector('[data-dz-source]');
+  const fileNameEl = zone.querySelector('[data-dz-filename]');
+  const fileSizeEl = zone.querySelector('[data-dz-size]');
+
+  let currentPayload = null;
+
+  const renderState = () => {
+    if (currentPayload) {
+      emptyBox.classList.add('hidden');
+      previewBox.classList.remove('hidden');
+      previewImg.src = currentPayload.dataUrl;
+      sourceBadge.textContent = currentPayload.sourceLabel;
+      fileNameEl.textContent = currentPayload.name;
+      fileSizeEl.textContent = '(' + formatFileSize(currentPayload.size) + ')';
+    } else {
+      previewBox.classList.add('hidden');
+      emptyBox.classList.remove('hidden');
+      previewImg.removeAttribute('src');
+      sourceBadge.textContent = '';
+      fileNameEl.textContent = '';
+      fileSizeEl.textContent = '';
+      input.value = '';
+    }
+  };
+
+  const setFromFile = async (file, sourceLabel) => {
+    try {
+      const normalized = await normalizeImageFileToPayload(file);
+      currentPayload = Object.assign(normalized, { sourceLabel: sourceLabel || 'File Explorer' });
+      renderState();
+      showToast('Image ready: ' + currentPayload.name + ' (' + currentPayload.sourceLabel + ')');
+      return true;
+    } catch (err) {
+      showToast(err.message, true);
+      return false;
+    }
+  };
+
+  const readFromClipboardButton = async () => {
+    if (!navigator.clipboard || !navigator.clipboard.read) {
+      zone.focus();
+      showToast('Press Ctrl+V (or Cmd+V) now to paste your Snipping Tool image.');
+      return;
+    }
+    try {
+      const items = await navigator.clipboard.read();
+      for (const clipItem of items) {
+        const imgType = clipItem.types.find(t => t.startsWith('image/'));
+        if (imgType) {
+          const blob = await clipItem.getType(imgType);
+          const ext = imgType === 'image/png' ? '.png' : imgType === 'image/webp' ? '.webp' : '.jpg';
+          const file = new File([blob], 'snip_' + Date.now() + ext, { type: imgType });
+          await setFromFile(file, 'Clipboard Snip');
+          return;
+        }
+      }
+      showToast('No image found in clipboard. Copy a snip first, then paste.', true);
+    } catch (_) {
+      zone.focus();
+      showToast('Clipboard button blocked by browser — press Ctrl+V to paste your copied image.');
+    }
+  };
+
+  zone.querySelectorAll('[data-dz-browse]').forEach(btn => {
+    btn.addEventListener('click', (e) => {
+      e.stopPropagation();
+      input.click();
+    });
+  });
+
+  zone.querySelectorAll('[data-dz-paste]').forEach(btn => {
+    btn.addEventListener('click', (e) => {
+      e.stopPropagation();
+      readFromClipboardButton();
+    });
+  });
+
+  zone.querySelectorAll('[data-dz-clear]').forEach(btn => {
+    btn.addEventListener('click', (e) => {
+      e.stopPropagation();
+      currentPayload = null;
+      renderState();
+    });
+  });
+
+  zone.addEventListener('click', (e) => {
+    if (e.target.closest('button')) return;
+    if (!currentPayload) input.click();
+  });
+
+  zone.addEventListener('keydown', (e) => {
+    if (e.key === 'Enter' || e.key === ' ') {
+      if (e.target === zone && !currentPayload) {
+        e.preventDefault();
+        input.click();
+      }
+    }
+  });
+
+  input.addEventListener('change', () => {
+    if (input.files && input.files[0]) {
+      setFromFile(input.files[0], 'File Explorer');
+    }
+  });
+
+  ['dragenter', 'dragover'].forEach(evt => {
+    zone.addEventListener(evt, (e) => {
+      e.preventDefault();
+      e.stopPropagation();
+      zone.classList.add('drag-over');
+    });
+  });
+
+  ['dragleave', 'dragend'].forEach(evt => {
+    zone.addEventListener(evt, (e) => {
+      e.preventDefault();
+      e.stopPropagation();
+      if (!zone.contains(e.relatedTarget)) {
+        zone.classList.remove('drag-over');
+      }
+    });
+  });
+
+  zone.addEventListener('drop', (e) => {
+    e.preventDefault();
+    e.stopPropagation();
+    zone.classList.remove('drag-over');
+    const files = e.dataTransfer && e.dataTransfer.files;
+    if (files && files[0]) {
+      setFromFile(files[0], 'Drag & Drop');
+    }
+  });
+
+  return {
+    getPayload: () => currentPayload,
+    setFromFile,
+    clear: () => {
+      currentPayload = null;
+      renderState();
+    },
+    focus: () => zone.focus()
+  };
+}
+
+function extractImageFromPasteEvent(e) {
+  const cd = e.clipboardData || window.clipboardData;
+  if (!cd) return null;
+  if (cd.items) {
+    for (let i = 0; i < cd.items.length; i++) {
+      const item = cd.items[i];
+      if (item.kind === 'file' && item.type && item.type.startsWith('image/')) {
+        return item.getAsFile();
+      }
+    }
+  }
+  if (cd.files && cd.files.length > 0) {
+    for (let i = 0; i < cd.files.length; i++) {
+      if (cd.files[i].type && cd.files[i].type.startsWith('image/')) {
+        return cd.files[i];
+      }
+    }
+  }
+  return null;
+}
+
+function setupGlobalImagePasteListener() {
+  document.addEventListener('paste', (e) => {
+    const pastedImage = extractImageFromPasteEvent(e);
+    if (!pastedImage) return;
+
+    const modal = document.getElementById('polePhotoModal');
+    const isModalOpen = modal && !modal.classList.contains('hidden');
+    if (isModalOpen && modalPhotoDropzone) {
+      e.preventDefault();
+      modalPhotoDropzone.setFromFile(pastedImage, 'Pasted Snip');
+      return;
+    }
+
+    const pwgTab = document.getElementById('tab-pwg');
+    const isPwgVisible = pwgTab && !pwgTab.classList.contains('hidden');
+    if (isPwgVisible && poleFormDropzone) {
+      e.preventDefault();
+      poleFormDropzone.setFromFile(pastedImage, 'Pasted Snip');
+    }
+  });
+
+  document.addEventListener('keydown', (e) => {
+    if (e.key === 'Escape') {
+      const modal = document.getElementById('polePhotoModal');
+      if (modal && !modal.classList.contains('hidden')) {
+        closePolePhotoModal();
+      }
+    }
+  });
+}
 
 function syncThemeUi() {
   const isDark = document.documentElement.getAttribute('data-theme') === 'dark';
@@ -182,6 +448,9 @@ async function init() {
     }
   } catch (_) {}
   buildModuleCheckboxes();
+  poleFormDropzone = createImageDropzone('poleImageDropzone', 'poleImageFile');
+  modalPhotoDropzone = createImageDropzone('modalPhotoDropzone', 'modalPoleImageFile');
+  setupGlobalImagePasteListener();
   loadApkManifest();
   try {
     const status = await callApi('getBootstrapStatus');
@@ -251,6 +520,8 @@ async function handleAuthSubmit() {
 function logout() {
   sessionToken = null;
   workspace = null;
+  closePolePhotoModal();
+  if (poleFormDropzone) poleFormDropzone.clear();
   document.getElementById('authSection').classList.remove('hidden');
   document.getElementById('mainRibbon').classList.add('hidden');
   ['headerUserLabel', 'syncBtn', 'logoutBtn'].forEach(id => document.getElementById(id).classList.add('hidden'));
@@ -446,29 +717,240 @@ function populateSelects() {
 
   fill('poleBatchSelect', workspace.batches, b => b.batchNumber + ' (' + b.siteCode + ')');
   fill('bulkBatchSelect', workspace.batches, b => b.batchNumber + ' (' + b.siteCode + ')');
+  fill('polesBatchFilter', [{ id: '', batchNumber: 'All Batches' }].concat(workspace.batches), b => b.batchNumber);
   fill('reportBatchFilter', [{ id: '', batchNumber: 'All Batches' }].concat(workspace.batches), b => b.batchNumber);
   fill('auditBatchFilter', [{ id: '', batchNumber: 'All Batches' }].concat(workspace.batches), b => b.batchNumber);
+}
+
+function getFilteredPoles() {
+  if (!workspace) return [];
+  const batchId = (document.getElementById('polesBatchFilter') || {}).value || '';
+  const photoFilter = (document.getElementById('polesPhotoFilter') || {}).value || 'ALL';
+  const query = ((document.getElementById('polesSearchInput') || {}).value || '').trim().toLowerCase();
+
+  return (workspace.poles || []).filter(p => {
+    if (batchId && p.batchId !== batchId) return false;
+    const hasPhoto = Boolean(p.refImageUrl && (p.refImageUrl.startsWith('https://drive.google.com/') || p.refImageUrl.startsWith('https://docs.google.com/')));
+    if (photoFilter === 'MISSING' && hasPhoto) return false;
+    if (photoFilter === 'HAS_PHOTO' && !hasPhoto) return false;
+    if (query) {
+      const hay = `${p.poleNumber} ${p.pcaNumber} ${p.locationLotA} ${p.locationLotB}`.toLowerCase();
+      if (!hay.includes(query)) return false;
+    }
+    return true;
+  });
 }
 
 function renderPolesTable() {
   const tbl = document.getElementById('polesTable');
   tbl.textContent = '';
+
+  const allPoles = workspace.poles || [];
+  const missingTotal = allPoles.filter(p => !p.refImageUrl).length;
+  const badge = document.getElementById('polesMissingCount');
+  if (badge) {
+    if (missingTotal > 0) {
+      badge.textContent = `${missingTotal} Missing Photo${missingTotal === 1 ? '' : 's'}`;
+      badge.classList.remove('hidden');
+    } else {
+      badge.classList.add('hidden');
+    }
+  }
+
   const head = el('tr');
   ['Pole No', 'PCA', 'Location (B/L)', 'Type', 'Guying / Alley / Xfmr', 'Status', 'Ref Photo'].forEach(h => head.appendChild(el('th', null, h)));
   tbl.appendChild(head);
-  workspace.poles.forEach(p => {
+
+  const poles = getFilteredPoles();
+  if (poles.length === 0) {
+    const emptyTr = el('tr');
+    const td = el('td', { colspan: '7', className: 'muted', style: 'text-align:center;padding:18px;' }, 'No registered poles match the current filter.');
+    emptyTr.appendChild(td);
+    tbl.appendChild(emptyTr);
+    return;
+  }
+
+  poles.forEach(p => {
     const tr = el('tr');
+    tr.title = 'Tip: Drag & drop an image onto this row to attach a photo for ' + p.poleNumber;
+
+    // Enable drag-and-drop directly onto any Registered Pole row
+    tr.addEventListener('dragover', (e) => {
+      e.preventDefault();
+      tr.classList.add('pole-row-drop-target');
+    });
+    tr.addEventListener('dragleave', (e) => {
+      if (!tr.contains(e.relatedTarget)) {
+        tr.classList.remove('pole-row-drop-target');
+      }
+    });
+    tr.addEventListener('drop', (e) => {
+      e.preventDefault();
+      tr.classList.remove('pole-row-drop-target');
+      const files = e.dataTransfer && e.dataTransfer.files;
+      if (files && files[0]) {
+        openPolePhotoModal(p.id, files[0]);
+      }
+    });
+
     tr.appendChild(el('td', { className: 'mono' }, p.poleNumber));
     tr.appendChild(el('td', { className: 'mono' }, p.pcaNumber));
     tr.appendChild(el('td', null, p.locationLotB ? (p.locationLotA + ' / ' + p.locationLotB) : p.locationLotA));
     tr.appendChild(el('td', null, p.poleType));
     tr.appendChild(el('td', null, (p.hasGuying === 'true' ? 'Guying' : 'No Guy') + ' • ' + (p.hasAlleyArm === 'true' ? 'Alley' : 'No Alley') + ' • ' + (p.hasTransformer === 'true' ? 'Xfmr' : 'No Xfmr')));
     tr.appendChild(el('td', null, p.overallStatus));
+
     const tdLink = el('td');
-    tdLink.appendChild(safeDriveLink(p.refImageUrl, 'View Drive'));
+    const actionsWrap = el('div', { className: 'photo-cell-actions' });
+    const hasPhoto = Boolean(p.refImageUrl && (p.refImageUrl.startsWith('https://drive.google.com/') || p.refImageUrl.startsWith('https://docs.google.com/')));
+    if (hasPhoto) {
+      actionsWrap.appendChild(safeDriveLink(p.refImageUrl, 'View Drive'));
+      actionsWrap.appendChild(el('button', {
+        type: 'button',
+        className: 'btn btn-outline btn-sm',
+        onclick: () => openPolePhotoModal(p.id)
+      }, 'Replace'));
+    } else {
+      actionsWrap.appendChild(el('button', {
+        type: 'button',
+        className: 'btn btn-amber btn-sm',
+        onclick: () => openPolePhotoModal(p.id)
+      }, '+ Add Photo'));
+    }
+    tdLink.appendChild(actionsWrap);
     tr.appendChild(tdLink);
     tbl.appendChild(tr);
   });
+}
+
+function getNextMissingPhotoPoleId(currentPoleId) {
+  const list = getFilteredPoles();
+  const idx = list.findIndex(p => p.id === currentPoleId);
+  for (let i = idx + 1; i < list.length; i++) {
+    if (!list[i].refImageUrl) return list[i].id;
+  }
+  for (let i = 0; i < idx; i++) {
+    if (!list[i].refImageUrl) return list[i].id;
+  }
+  return null;
+}
+
+function openPolePhotoModal(poleId, preloadedFile) {
+  if (!workspace) return;
+  const pole = (workspace.poles || []).find(p => p.id === poleId);
+  if (!pole) {
+    showToast('Pole record not found.', true);
+    return;
+  }
+  activePhotoModalPoleId = pole.id;
+  const batch = (workspace.batches || []).find(b => b.id === pole.batchId);
+  const titleEl = document.getElementById('polePhotoModalTitle');
+  const summaryEl = document.getElementById('polePhotoModalSummary');
+  const hasPhoto = Boolean(pole.refImageUrl && (pole.refImageUrl.startsWith('https://drive.google.com/') || pole.refImageUrl.startsWith('https://docs.google.com/')));
+
+  if (titleEl) {
+    titleEl.textContent = (hasPhoto ? 'Replace' : 'Attach') + ' Reference Photo — ' + pole.poleNumber;
+  }
+  if (summaryEl) {
+    summaryEl.textContent = '';
+    const addMeta = (label, val) => {
+      const box = el('div');
+      box.appendChild(el('div', { style: 'font-size:11px;color:var(--muted);font-weight:600;' }, label));
+      box.appendChild(el('div', { style: 'font-weight:700;' }, val || '—'));
+      summaryEl.appendChild(box);
+    };
+    addMeta('Pole Number', pole.poleNumber);
+    addMeta('PCA Number', pole.pcaNumber);
+    addMeta('Batch', batch ? batch.batchNumber : '—');
+    addMeta('Location (B/L)', pole.locationLotB ? `${pole.locationLotA} / ${pole.locationLotB}` : pole.locationLotA);
+    if (hasPhoto) {
+      const linkBox = el('div');
+      linkBox.appendChild(el('div', { style: 'font-size:11px;color:var(--muted);font-weight:600;' }, 'Current Photo'));
+      linkBox.appendChild(safeDriveLink(pole.refImageUrl, 'Open Current Drive Image'));
+      summaryEl.appendChild(linkBox);
+    }
+  }
+
+  if (modalPhotoDropzone) modalPhotoDropzone.clear();
+
+  const nextId = getNextMissingPhotoPoleId(pole.id);
+  const nextBtn = document.getElementById('modalUploadNextBtn');
+  if (nextBtn) {
+    nextBtn.classList.toggle('hidden', !nextId);
+  }
+
+  const modal = document.getElementById('polePhotoModal');
+  if (modal) modal.classList.remove('hidden');
+
+  if (preloadedFile && modalPhotoDropzone) {
+    modalPhotoDropzone.setFromFile(preloadedFile, 'Drag & Drop');
+  } else if (modalPhotoDropzone) {
+    modalPhotoDropzone.focus();
+  }
+}
+
+function closePolePhotoModal() {
+  activePhotoModalPoleId = null;
+  if (modalPhotoDropzone) modalPhotoDropzone.clear();
+  const modal = document.getElementById('polePhotoModal');
+  if (modal) modal.classList.add('hidden');
+}
+
+async function submitModalPolePhoto(advanceToNextMissing) {
+  if (!activePhotoModalPoleId || !workspace) return;
+  const pole = (workspace.poles || []).find(p => p.id === activePhotoModalPoleId);
+  if (!pole) {
+    showToast('Selected pole no longer exists.', true);
+    return;
+  }
+  const img = modalPhotoDropzone ? modalPhotoDropzone.getPayload() : null;
+  if (!img) {
+    showToast('Select a file, drag & drop an image, or press Ctrl+V to paste a screenshot first.', true);
+    return;
+  }
+
+  const uploadBtn = document.getElementById('modalUploadBtn');
+  const nextBtn = document.getElementById('modalUploadNextBtn');
+  if (uploadBtn) { uploadBtn.disabled = true; uploadBtn.textContent = 'Uploading...'; }
+  if (nextBtn) { nextBtn.disabled = true; }
+
+  try {
+    await callApi('savePole', {
+      id: pole.id,
+      batchId: pole.batchId,
+      pcaNumber: pole.pcaNumber,
+      poleNumber: pole.poleNumber,
+      locationLotA: pole.locationLotA,
+      locationLotB: pole.locationLotB,
+      poleType: pole.poleType,
+      hasGuying: pole.hasGuying === 'true',
+      hasAlleyArm: pole.hasAlleyArm === 'true',
+      hasTransformer: pole.hasTransformer === 'true',
+      imageBase64: img.base64,
+      imageMimeType: img.mimeType
+    });
+    const uploadedPoleNo = pole.poleNumber;
+    const prevId = pole.id;
+    await refreshWorkspace();
+    showToast('Reference photo uploaded to Drive for Pole ' + uploadedPoleNo);
+
+    if (advanceToNextMissing) {
+      const nextId = getNextMissingPhotoPoleId(prevId);
+      if (nextId) {
+        openPolePhotoModal(nextId);
+      } else {
+        closePolePhotoModal();
+        showToast('All filtered poles now have reference photos!');
+      }
+    } else {
+      closePolePhotoModal();
+    }
+  } catch (err) {
+    showToast(err.message, true);
+  } finally {
+    if (uploadBtn) { uploadBtn.disabled = false; uploadBtn.textContent = 'Upload Photo to Drive'; }
+    if (nextBtn) { nextBtn.disabled = false; }
+  }
 }
 
 function renderIssuesTable() {
@@ -655,7 +1137,7 @@ async function submitUpdateBatchTeam() {
   } catch (e) { showToast(e.message, true); }
 }
 
-function submitSavePole() {
+async function submitSavePole() {
   const payload = {
     batchId: document.getElementById('poleBatchSelect').value,
     pcaNumber: document.getElementById('polePca').value,
@@ -667,27 +1149,23 @@ function submitSavePole() {
     hasAlleyArm: document.getElementById('poleAlleyArm').checked,
     hasTransformer: document.getElementById('poleTransformer').checked
   };
-  const send = async (p) => {
-    try {
-      await callApi('savePole', p);
-      showToast('Pole saved to Google Sheets & Drive');
-      document.getElementById('poleNumber').value = '';
-      document.getElementById('poleImageFile').value = '';
-      await refreshWorkspace();
-    } catch (e) { showToast(e.message, true); }
-  };
-  const fileInput = document.getElementById('poleImageFile');
-  if (fileInput.files && fileInput.files[0]) {
-    const file = fileInput.files[0];
-    const reader = new FileReader();
-    reader.onload = () => {
-      payload.imageBase64 = String(reader.result).split(',')[1];
-      payload.imageMimeType = file.type || 'image/jpeg';
-      send(payload);
-    };
-    reader.readAsDataURL(file);
-  } else {
-    send(payload);
+  const img = poleFormDropzone ? poleFormDropzone.getPayload() : null;
+  if (img) {
+    payload.imageBase64 = img.base64;
+    payload.imageMimeType = img.mimeType;
+  }
+  const btn = document.getElementById('savePoleBtn');
+  if (btn) { btn.disabled = true; btn.textContent = img ? 'Uploading Pole & Image...' : 'Saving Pole...'; }
+  try {
+    await callApi('savePole', payload);
+    showToast('Pole saved to Google Sheets & Drive');
+    document.getElementById('poleNumber').value = '';
+    if (poleFormDropzone) poleFormDropzone.clear();
+    await refreshWorkspace();
+  } catch (e) {
+    showToast(e.message, true);
+  } finally {
+    if (btn) { btn.disabled = false; btn.textContent = 'Save Pole to GSheet & Drive'; }
   }
 }
 
